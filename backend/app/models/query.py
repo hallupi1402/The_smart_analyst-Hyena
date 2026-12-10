@@ -25,6 +25,7 @@ class SourceDocument(BaseModel):
     page: Any          # int hoặc "?"
     score: float
     preview: str
+    text: Optional[str] = None
 
 class QueryResponse(BaseModel):
     """Response model for query endpoint"""

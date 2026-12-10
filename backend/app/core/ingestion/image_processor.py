@@ -5,10 +5,17 @@ import mimetypes
 from typing import Any, Dict, List
 
 import httpx
-from openai import OpenAI
+from langfuse.openai import OpenAI
 
 from backend.app.config import get_settings
 from backend.app.core.ingestion.doclayout_detector import DocLayoutFigureDetector
+
+try:
+    from langfuse import observe
+except ImportError:
+    def observe(*args, **kwargs):
+        def decorator(fn): return fn
+        return decorator if args and callable(args[0]) else decorator
 
 settings = get_settings()
 
@@ -51,6 +58,7 @@ class ImageProcessor:
         self.openai_client = OpenAI(api_key=settings.openai_api_key)
         self.figure_detector = DocLayoutFigureDetector()
 
+    @observe(name="extract_image", as_type="span")
     async def process(
         self,
         file_path: str,
@@ -84,29 +92,32 @@ class ImageProcessor:
 
             if not self._is_valid_image_file(img_path):
                 print(f"[ImageProcessor] Skipping - invalid image file: {img_path}")
-                continue
+                return None
 
             file_size_kb = os.path.getsize(img_path) / 1024
             if file_size_kb < 15: 
                 print(f"[ImageProcessor] Skipping tiny image ({file_size_kb:.1f}KB): {img_path}")
-                continue
+                return None
 
             relative_image_url = f"/uploads/images/{doc_id}/{os.path.basename(img_path)}"
 
             with open(img_path, "rb") as image_file:
                 image_bytes = image_file.read()
             mime_type = mimetypes.guess_type(img_path)[0] or "image/png"
-            caption_data = self._caption_image_bytes(image_bytes, mime_type)
+            
+            # Chạy captioning trong thread để không block event loop
+            caption_data = await asyncio.to_thread(self._caption_image_bytes, image_bytes, mime_type)
+            
             if not caption_data.get("caption"):
                 print(f"[ImageProcessor] Skipping non-chart/unreadable crop: {img_path}")
-                continue
+                return None
 
             chart_type = caption_data.get("chart_type", "other")
             content = (
                 f"{caption_data['caption']}\n\n"
                 f"Key data: {caption_data.get('key_data') or ''}"
             )
-            chunk = {
+            return {
                 "id": str(uuid.uuid4()),
                 "content": content,
                 "metadata": {
@@ -122,7 +133,12 @@ class ImageProcessor:
                     "detection_confidence": img_data.get("confidence"),
                 },
             }
-            chunks.append(chunk)
+
+        # Bắn toàn bộ request lên OpenAI song song cùng một lúc
+        tasks = [_process_single_image(img) for img in figures]
+        results = await asyncio.gather(*tasks)
+        
+        chunks = [res for res in results if res is not None]
 
         print(f"[ImageProcessor] Created {len(chunks)} described YOLO image chunks")
         return chunks
@@ -273,6 +289,7 @@ class ImageProcessor:
             or data.startswith(b"RIFF") and data[8:12] == b"WEBP"
         )
 
+    @observe(name="caption_image_llm", as_type="generation")
     def _caption_image_bytes(self, image_bytes: bytes, mime_type: str = "image/png") -> Dict:
         """Call OpenAI gpt-4o-mini to caption an image given raw bytes."""
         import json

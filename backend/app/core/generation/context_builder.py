@@ -75,5 +75,6 @@ class ContextBuilder:
                 "page": meta.get("page_num", meta.get("page", "?")),
                 "score": round(chunk.get("score", 0), 4),
                 "preview": chunk["content"][:100] + "..." if len(chunk["content"]) > 100 else chunk["content"],
+                "text": chunk["content"],
             })
         return citations

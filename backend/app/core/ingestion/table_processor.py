@@ -2,9 +2,14 @@ import re
 import uuid
 from typing import Any, Dict, List
 
-from llama_parse import LlamaParse
-
 from backend.app.config import get_settings
+
+try:
+    from langfuse import observe
+except ImportError:
+    def observe(*args, **kwargs):
+        def decorator(fn): return fn
+        return decorator if args and callable(args[0]) else decorator
 
 settings = get_settings()
 
@@ -19,44 +24,17 @@ class TableProcessor:
     """
 
     def __init__(self):
-        self.parser = LlamaParse(
-            api_key=settings.llama_cloud_api_key,
-            result_type="markdown",
-            language="vi",       # Hỗ trợ tiếng Việt
-            verbose=False,
-            # Yêu cầu LlamaParse giữ nguyên cấu trúc bảng
-            extract_tables=True,
-        )
+        pass
 
+    @observe(name="extract_table", as_type="span")
     async def process(
         self,
-        file_path: str,
+        documents: List[Any],
         metadata: Dict[str, Any],
     ) -> List[Dict[str, Any]]:
         """
         Extract tables và tạo chunks.
-
-        Returns:
-            List of table chunks:
-            [
-                {
-                    "id": "uuid",
-                    "content": "| Metric | 2024 | 2025 |\\n|---|---|---|\\n| Revenue | 58,000 | 63,724 |",
-                    "metadata": {
-                        "doc_id": "...",
-                        "company": "Vinamilk",
-                        "year": 2025,
-                        "page_num": 12,
-                        "chunk_type": "table",
-                        "table_title": "Key Financial Metrics",
-                        "row_count": 5,
-                        "col_count": 3,
-                        "headers": ["Metric", "2024", "2025"]
-                    }
-                }
-            ]
         """
-        documents = await self.parser.aload_data(file_path)
         chunks = []
 
         for i, doc in enumerate(documents):

@@ -541,6 +541,7 @@ def main() -> int:
         default=Path("eval/test_sets/fpt_2025_dev.jsonl"),
     )
     parser.add_argument("--api-base", default="http://localhost:8001/api/v1")
+    parser.add_argument("--doc-id", help="Pin all queries to one indexed document.")
     parser.add_argument("--reports-dir", type=Path, default=Path("eval/reports"))
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--top-k-text", type=int)
@@ -551,6 +552,11 @@ def main() -> int:
         "--reranker",
         choices=["vector", "heuristic", "cross_encoder"],
         default="heuristic",
+    )
+    parser.add_argument(
+        "--search-mode",
+        choices=["dense", "hybrid"],
+        default="dense",
     )
     parser.add_argument("--reranker-model")
     parser.add_argument("--cross-encoder-top-n", type=int, default=12)
@@ -583,7 +589,9 @@ def main() -> int:
             "company": case.get("company"),
             "year": case.get("year"),
             "quarter": case.get("quarter"),
+            "doc_id": args.doc_id or case.get("doc_id"),
             "reranker": args.reranker,
+            "search_mode": args.search_mode,
             "cross_encoder_top_n": args.cross_encoder_top_n,
         }
         if args.reranker_model:
@@ -599,6 +607,12 @@ def main() -> int:
         response = post_json(similar_url, payload, timeout=args.timeout)
         latency_ms = (time.perf_counter() - started_at) * 1000
         results = response.get("results") or []
+        doc_id = payload["doc_id"]
+        if doc_id and (
+            ((response.get("retrieval_config") or {}).get("filters") or {}).get("doc_id") != doc_id
+            or any((result.get("metadata") or {}).get("doc_id") != doc_id for result in results)
+        ):
+            raise RuntimeError(f"Document scope was not respected for case {case['id']}")
         evaluations.append(
             evaluate_case(
                 case,
@@ -613,11 +627,13 @@ def main() -> int:
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "test_set": str(args.test_set),
         "api_base": args.api_base,
+        "doc_id": args.doc_id,
         "top_k": args.top_k,
         "top_k_text": args.top_k_text,
         "top_k_table": args.top_k_table,
         "top_k_image": args.top_k_image,
         "reranker": args.reranker,
+        "search_mode": args.search_mode,
         "reranker_model": args.reranker_model,
         "cross_encoder_top_n": args.cross_encoder_top_n,
         "timeout": args.timeout,

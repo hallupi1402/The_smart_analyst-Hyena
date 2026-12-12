@@ -12,6 +12,7 @@ from backend.app.core.retrieval.reranker import (
     get_cross_encoder_reranker,
     rerank_chunks,
 )
+from backend.app.core.retrieval.sparse_vector import encode_sparse
 
 class MultiCollectionRetriever: 
     """
@@ -34,6 +35,8 @@ class MultiCollectionRetriever:
         reranker: str = "vector",
         reranker_model: Optional[str] = None,
         cross_encoder_top_n: int = 12,
+        search_mode: str = "dense",
+        table_sparse_weight: float = 1.0,
     ) -> List[Dict[str, Any]]:
         """
         Search 3 collections at the same time, merge all results
@@ -51,6 +54,7 @@ class MultiCollectionRetriever:
         """
 
         query_vector = self.embedder.embed_documents(question)
+        sparse_query = encode_sparse(question) if search_mode == "hybrid" else None
         qdrant_filters = self._build_filter(filters) if filters else None
 
         text_results = self._search_collection(
@@ -58,18 +62,25 @@ class MultiCollectionRetriever:
             query_vector=query_vector,
             limit=top_k_text,
             filters=qdrant_filters,
+            search_mode=search_mode,
+            sparse_query=sparse_query,
         )
         table_results = self._search_collection(
             collection_name=self.qdrant.TABLE_COLLECTION,
             query_vector=query_vector,
             limit=top_k_table,
             filters=qdrant_filters,
+            search_mode=search_mode,
+            sparse_query=sparse_query,
+            sparse_weight=table_sparse_weight,
         )
         image_results = self._search_collection(
             collection_name=self.qdrant.IMAGE_COLLECTION,
             query_vector=query_vector,
             limit=top_k_image,
             filters=qdrant_filters,
+            search_mode=search_mode,
+            sparse_query=sparse_query,
         )
 
         for r in text_results:
@@ -107,9 +118,21 @@ class MultiCollectionRetriever:
         query_vector: list[float],
         limit: int,
         filters: Any,
+        search_mode: str = "dense",
+        sparse_query=None,
+        sparse_weight: float = 1.0,
     ) -> List[Dict[str, Any]]:
         if limit <= 0:
             return []
+        if search_mode == "hybrid" and sparse_query is not None:
+            return self.qdrant.search_hybrid(
+                collection_name=collection_name,
+                dense_vector=query_vector,
+                sparse_vector=sparse_query,
+                limit=limit,
+                filters=filters,
+                sparse_weight=sparse_weight,
+            )
         return self.qdrant.search(
             collection_name=collection_name,
             query_vector=query_vector,

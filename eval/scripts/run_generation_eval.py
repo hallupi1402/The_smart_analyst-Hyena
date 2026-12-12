@@ -470,6 +470,8 @@ def build_payload(case: dict[str, Any], args: argparse.Namespace) -> dict[str, A
         "company": case.get("company"),
         "year": case.get("year"),
         "quarter": case.get("quarter"),
+        "doc_id": args.doc_id or case.get("doc_id"),
+        "search_mode": args.search_mode,
     }
     if args.top_k_text is not None:
         payload["top_k_text"] = args.top_k_text
@@ -477,6 +479,7 @@ def build_payload(case: dict[str, Any], args: argparse.Namespace) -> dict[str, A
         payload["top_k_table"] = args.top_k_table
     if args.top_k_image is not None:
         payload["top_k_image"] = args.top_k_image
+    payload["table_sparse_weight"] = args.table_sparse_weight
     if args.reranker:
         payload["reranker"] = args.reranker
     if args.reranker_model:
@@ -495,11 +498,14 @@ def main() -> int:
         default=Path("eval/test_sets/fpt_2025_dev.jsonl"),
     )
     parser.add_argument("--api-base", default="http://localhost:8001/api/v1")
+    parser.add_argument("--doc-id", help="Pin all queries to one indexed document.")
+    parser.add_argument("--search-mode", choices=["dense", "hybrid"], default="dense")
     parser.add_argument("--reports-dir", type=Path, default=Path("eval/reports"))
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--top-k-text", type=int)
     parser.add_argument("--top-k-table", type=int)
     parser.add_argument("--top-k-image", type=int)
+    parser.add_argument("--table-sparse-weight", type=float, default=1.0)
     parser.add_argument(
         "--reranker",
         choices=["vector", "heuristic", "cross_encoder"],
@@ -550,10 +556,13 @@ def main() -> int:
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "test_set": str(args.test_set),
         "api_base": args.api_base,
+        "doc_id": args.doc_id,
+        "search_mode": args.search_mode,
         "top_k": args.top_k,
         "top_k_text": args.top_k_text,
         "top_k_table": args.top_k_table,
         "top_k_image": args.top_k_image,
+        "table_sparse_weight": args.table_sparse_weight,
         "reranker": args.reranker,
         "reranker_model": args.reranker_model,
         "cross_encoder_top_n": args.cross_encoder_top_n,

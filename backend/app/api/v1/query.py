@@ -10,6 +10,14 @@ router = APIRouter()
 rag_engine = RAGEngine()
 
 
+def build_filters(request: QueryRequest) -> dict:
+    return {
+        field: value
+        for field in ("company", "year", "quarter", "doc_id")
+        if (value := getattr(request, field))
+    }
+
+
 def build_retrieval_allocation(request: QueryRequest) -> tuple[int, int, int, int]:
     top_k = max(1, request.top_k)
 
@@ -40,15 +48,7 @@ async def query(request: QueryRequest):
     RAG Query endpoint — multi-collection với auto filter từ company/year/quarter.
     """
     try:
-        # Build filters từ request nếu có
-        filters = {}
-        if request.company:
-            filters["company"] = request.company
-        if request.year:
-            filters["year"] = request.year
-        if request.quarter:
-            filters["quarter"] = request.quarter
-        filters = filters if filters else None
+        filters = build_filters(request)
 
         result = await rag_engine.query(
             question=request.question,
@@ -58,9 +58,11 @@ async def query(request: QueryRequest):
             top_k_image=request.top_k_image,
             reranker=request.reranker,
             reranker_model=request.reranker_model,
+            search_mode=request.search_mode,
+            table_sparse_weight=request.table_sparse_weight,
             cross_encoder_top_n=request.cross_encoder_top_n,
             use_cache=request.use_cache,
-            filters=filters,
+            filters=filters or None,
         )
         return QueryResponse(
             answer=result["answer"],
@@ -80,12 +82,7 @@ async def query_stream(request: QueryRequest):
     print(f"\nĐÃ NHẬN ĐƯỢC CÂU HỎI: '{request.question}' TỪ FRONTEND!\n")
     async def event_generator():
         try:
-            filters = {}
-            if request.company:
-                filters["company"] = request.company
-            if request.year:
-                filters["year"] = request.year
-            filters = filters if filters else None
+            filters = build_filters(request)
 
             async for event in rag_engine.stream_query(
                 question=request.question,
@@ -95,9 +92,11 @@ async def query_stream(request: QueryRequest):
                 top_k_image=request.top_k_image,
                 reranker=request.reranker,
                 reranker_model=request.reranker_model,
+                search_mode=request.search_mode,
+                table_sparse_weight=request.table_sparse_weight,
                 cross_encoder_top_n=request.cross_encoder_top_n,
                 use_cache=request.use_cache,
-                filters=filters,
+                filters=filters or None,
             ):
                 payload = event if isinstance(event, dict) else {"token": event}
                 yield f"data: {json.dumps(payload)}\n\n"
@@ -122,13 +121,7 @@ async def find_similar(request: QueryRequest):
     try:
         from backend.app.core.retrieval.retriever import MultiCollectionRetriever
 
-        filters = {}
-        if request.company:
-            filters["company"] = request.company
-        if request.year:
-            filters["year"] = request.year
-        if request.quarter:
-            filters["quarter"] = request.quarter
+        filters = build_filters(request)
 
         top_k, top_k_text, top_k_table, top_k_image = build_retrieval_allocation(
             request
@@ -143,6 +136,8 @@ async def find_similar(request: QueryRequest):
             filters=filters or None,
             reranker=request.reranker,
             reranker_model=request.reranker_model,
+            search_mode=request.search_mode,
+            table_sparse_weight=request.table_sparse_weight,
             cross_encoder_top_n=request.cross_encoder_top_n,
         )
 
@@ -157,6 +152,8 @@ async def find_similar(request: QueryRequest):
                 "top_k_image": top_k_image,
                 "reranker": request.reranker,
                 "reranker_model": request.reranker_model,
+                "search_mode": request.search_mode,
+                "table_sparse_weight": request.table_sparse_weight,
                 "cross_encoder_top_n": request.cross_encoder_top_n,
                 "use_cache": request.use_cache,
                 "filters": filters,

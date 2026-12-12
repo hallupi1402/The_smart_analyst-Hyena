@@ -143,6 +143,14 @@ TABLE_INTENT_TERMS = {
     "biên",
     "giá vốn",
     "dòng tiền",
+    "cho vay",
+    "tiền gửi",
+    "nợ phải trả",
+    "thu nhập lãi",
+    "lãi cơ bản",
+    "tiền thuần",
+    "lưu chuyển tiền",
+    "tương đương tiền",
 }
 
 IMAGE_INTENT_TERMS = {
@@ -189,6 +197,17 @@ def extract_numbers(value: Any) -> set[str]:
     return numbers
 
 
+def extract_query_numbers(value: Any) -> set[str]:
+    """Return numeric answer hints, excluding report dates and years."""
+    text = normalize_text(value)
+    text = re.sub(r"\b\d{1,2}/\d{1,2}/\d{4}\b", " ", text)
+    return {
+        number
+        for number in extract_numbers(text)
+        if not (len(number) == 4 and number.isdigit() and 1900 <= int(number) <= 2100)
+    }
+
+
 def get_chunk_type(chunk: dict[str, Any]) -> str:
     source_collection = chunk.get("source_collection")
     if source_collection:
@@ -232,9 +251,12 @@ def score_chunk(
     chunk_type = get_chunk_type(chunk)
     page = get_chunk_page(chunk)
     content = normalize_text(chunk.get("content") or "")
+    metadata = chunk.get("metadata") or {}
+    table_title = metadata.get("table_title") if chunk_type == "table" else None
+    rerank_text = normalize_text(f"{table_title or ''} {content}")
     score = float(chunk.get("score") or 0.0)
 
-    content_tokens = extract_tokens(content)
+    content_tokens = extract_tokens(rerank_text)
     content_numbers = extract_numbers(content)
 
     token_overlap = query_tokens & content_tokens
@@ -265,7 +287,7 @@ def score_chunk(
 def rerank_chunks(question: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     query_text = normalize_text(question)
     query_tokens = extract_tokens(query_text)
-    query_numbers = extract_numbers(query_text)
+    query_numbers = extract_query_numbers(query_text)
     wants_table = has_any_phrase(query_text, TABLE_INTENT_TERMS) or bool(query_numbers)
     wants_image = has_any_phrase(query_text, IMAGE_INTENT_TERMS)
 

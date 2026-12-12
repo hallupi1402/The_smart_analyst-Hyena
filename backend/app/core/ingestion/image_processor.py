@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import uuid
@@ -92,12 +93,12 @@ class ImageProcessor:
 
             if not self._is_valid_image_file(img_path):
                 print(f"[ImageProcessor] Skipping - invalid image file: {img_path}")
-                return None
+                continue
 
             file_size_kb = os.path.getsize(img_path) / 1024
             if file_size_kb < 15: 
                 print(f"[ImageProcessor] Skipping tiny image ({file_size_kb:.1f}KB): {img_path}")
-                return None
+                continue
 
             relative_image_url = f"/uploads/images/{doc_id}/{os.path.basename(img_path)}"
 
@@ -110,14 +111,14 @@ class ImageProcessor:
             
             if not caption_data.get("caption"):
                 print(f"[ImageProcessor] Skipping non-chart/unreadable crop: {img_path}")
-                return None
+                continue
 
             chart_type = caption_data.get("chart_type", "other")
             content = (
                 f"{caption_data['caption']}\n\n"
                 f"Key data: {caption_data.get('key_data') or ''}"
             )
-            return {
+            chunks.append({
                 "id": str(uuid.uuid4()),
                 "content": content,
                 "metadata": {
@@ -132,13 +133,7 @@ class ImageProcessor:
                     "detection_label": img_data.get("label"),
                     "detection_confidence": img_data.get("confidence"),
                 },
-            }
-
-        # Bắn toàn bộ request lên OpenAI song song cùng một lúc
-        tasks = [_process_single_image(img) for img in figures]
-        results = await asyncio.gather(*tasks)
-        
-        chunks = [res for res in results if res is not None]
+            })
 
         print(f"[ImageProcessor] Created {len(chunks)} described YOLO image chunks")
         return chunks

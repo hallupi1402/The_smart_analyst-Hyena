@@ -76,7 +76,9 @@ class IngestionPipeline:
 
         # Trích xuất text và table từ kết quả của LlamaParse
         text_chunks = await self.text_processor.process(parsed_docs, metadata)
-        table_chunks = await self.table_processor.process(parsed_docs, metadata)
+        table_chunks = await self.table_processor.process(
+            parsed_docs, metadata, pdf_path=file_path
+        )
 
         print(f"[Pipeline] Extracted: {len(text_chunks)} text, {len(table_chunks)} tables, {len(image_chunks)} images")
 

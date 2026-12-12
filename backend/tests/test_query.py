@@ -1,4 +1,6 @@
 """Tests for the RAG query pipeline."""
+import asyncio
+
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
 
@@ -43,6 +45,36 @@ class TestQuerySimilarConfig:
         assert request.reranker == "heuristic"
         assert request.cross_encoder_top_n == 12
 
+    def test_query_endpoint_preserves_explicit_retrieval_allocation(self):
+        import importlib
+        from backend.app.models.query import QueryRequest
+
+        query_api = importlib.import_module("backend.app.api.v1.query")
+        request = QueryRequest(
+            question="Doanh thu?",
+            top_k=10,
+            top_k_text=4,
+            top_k_table=5,
+            top_k_image=1,
+        )
+
+        async def run_query():
+            with patch.object(
+                query_api.rag_engine,
+                "query",
+                new_callable=AsyncMock,
+            ) as mock_query:
+                mock_query.return_value = {"answer": "ok", "sources": []}
+                await query_api.query(request)
+                return mock_query.call_args.kwargs
+
+        kwargs = asyncio.run(run_query())
+
+        assert kwargs["top_k"] == 10
+        assert kwargs["top_k_text"] == 4
+        assert kwargs["top_k_table"] == 5
+        assert kwargs["top_k_image"] == 1
+
     def test_explicit_retrieval_allocation(self):
         from backend.app.api.v1.query import build_retrieval_allocation
         from backend.app.models.query import QueryRequest
@@ -56,6 +88,32 @@ class TestQuerySimilarConfig:
         )
 
         assert build_retrieval_allocation(request) == (10, 5, 8, 2)
+
+    def test_filters_include_document_and_quarter(self):
+        from backend.app.api.v1.query import build_filters
+        from backend.app.models.query import QueryRequest
+
+        request = QueryRequest(question="Doanh thu?", doc_id="report-a", quarter="Q4")
+
+        assert build_filters(request) == {"doc_id": "report-a", "quarter": "Q4"}
+
+    def test_document_filter_bypasses_question_cache(self):
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        engine = RAGEngine.__new__(RAGEngine)
+        engine.cache = MagicMock()
+        engine.analyzer = MagicMock()
+        engine.analyzer.analyze.return_value = {}
+        engine.retriever = MagicMock()
+        engine.retriever.retrieve.return_value = []
+        engine.trace_logger = MagicMock()
+
+        filters = {"doc_id": "report-a"}
+        asyncio.run(engine.query("Doanh thu?", filters=filters))
+
+        engine.cache.get.assert_not_called()
+        engine.cache.set.assert_not_called()
+        assert engine.retriever.retrieve.call_args.kwargs["filters"] == filters
 
 
 class TestContextBuilder:
@@ -79,6 +137,83 @@ class TestContextBuilder:
         context = builder.build(chunks_with_meta)
         assert len(context) > 0
         assert "FPT" in context or "Revenue" in context
+
+    def test_build_includes_table_title(self):
+        from backend.app.core.generation.context_builder import ContextBuilder
+
+        chunk = {
+            "content": "| LNST | 4,199 |",
+            "metadata": {
+                "company": "VCBS",
+                "page_num": 9,
+                "table_title": "Định giá Mảng Viễn thông bằng FCFF",
+            },
+            "source_collection": "table",
+            "score": 0.9,
+        }
+
+        context = ContextBuilder().build([chunk])
+
+        assert "Table title: Định giá Mảng Viễn thông bằng FCFF" in context
+        assert "| LNST | 4,199 |" in context
+
+    def test_build_adds_query_resolved_annual_table_cell(self):
+        from backend.app.core.generation.context_builder import ContextBuilder
+
+        chunk = {
+            "content": (
+                "| Tiêu chí | Q4.2025 | Lũy kế 2025 |\n"
+                "| --- | --- | --- |\n"
+                "| Doanh thu QT | 13,525 | 35,382 |\n"
+                "| - Châu Âu | 1,065 | 3,593 |"
+            ),
+            "metadata": {
+                "company": "VCBS",
+                "page_num": 3,
+                "table_title": "Tóm tắt biến động kinh doanh mảng Công nghệ tại thị trường Quốc tế",
+            },
+            "source_collection": "table",
+            "score": 0.9,
+        }
+
+        context = ContextBuilder().build(
+            [chunk],
+            question=(
+                "Doanh thu mảng Công nghệ tại Châu Âu trong năm 2025 là bao nhiêu?"
+            ),
+        )
+
+        assert "row=Doanh thu QT Châu Âu" in context
+        assert "column=Lũy kế 2025" in context
+        assert "value=3,593 [Source #1]" in context
+
+    def test_market_question_does_not_trigger_image_intent(self):
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        engine = RAGEngine.__new__(RAGEngine)
+
+        assert not engine._question_has_image_keywords(
+            "Doanh thu tại thị trường Nhật Bản năm 2025 là bao nhiêu?"
+        )
+        assert engine._question_has_image_keywords("Hình 3 thể hiện doanh thu thế nào?")
+
+    def test_non_image_context_filters_image_candidates_before_top_k(self):
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        engine = RAGEngine.__new__(RAGEngine)
+        trace = MagicMock()
+        chunks = [
+            {"id": "image", "source_collection": "image"},
+            {"id": "table", "source_collection": "table"},
+            {"id": "text", "source_collection": "text"},
+        ]
+
+        selected = engine._select_context_chunks(
+            chunks, top_k=2, needs_image=False, trace=trace
+        )
+
+        assert [chunk["id"] for chunk in selected] == ["table", "text"]
+        trace.set_metric.assert_called_once_with("non_intent_images_excluded", 1)
 
     def test_build_citations(self, sample_chunks):
         """Citations include required fields."""

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 try:
@@ -35,6 +36,7 @@ Your task is to provide comprehensive, accurate, and structured answers based ON
 Follow these strict guidelines:
 1. Comprehensiveness: Fully address all aspects of the user's question. Do not omit important financial figures, metrics, or dates. If multiple sources contain relevant information, synthesize them into a complete answer.
 2. Accuracy & Precision: Be highly precise with numbers and percentages. Double-check your figures against the context.
+   If the context contains a "Resolved table cell for this question" entry, use that cell as the numeric answer and cite its source. Do not substitute another period's value from the same row.
 3. Citations: Always cite your sources immediately after using their information, using the [Source #N] format.
 4. Structure: Use clear formatting such as bullet points or numbered lists if the answer involves multiple items, steps, or metrics.
 5. Honesty: If the provided context does not contain enough information to answer the question fully, state clearly what is missing.
@@ -87,6 +89,8 @@ class RAGEngine:
         reranker: str = "cross_encoder",
         reranker_model: Optional[str] = None,
         cross_encoder_top_n: int = 12,
+        search_mode: str = "dense",
+        table_sparse_weight: float = 1.0,
         use_cache: bool = True,
         filters: Optional[Dict] = None,
     ) -> Dict[str, Any]:
@@ -107,7 +111,13 @@ class RAGEngine:
         """
         trace = RAGTrace(question=question, mode="query")
         try:
-            skip_cache = (not use_cache) or self._question_has_image_keywords(question)
+            # The current cache key only contains the question.
+            skip_cache = (
+                not use_cache
+                or bool(filters)
+                or search_mode != "dense"
+                or self._question_has_image_keywords(question)
+            )
             trace.set_metric("cache_skipped", skip_cache)
 
             # 0. Check semantic cache first
@@ -151,6 +161,8 @@ class RAGEngine:
                     "reranker": reranker,
                     "reranker_model": reranker_model,
                     "cross_encoder_top_n": cross_encoder_top_n,
+                    "search_mode": search_mode,
+                    "table_sparse_weight": table_sparse_weight,
                 },
             )
 
@@ -166,6 +178,8 @@ class RAGEngine:
                     reranker=reranker,
                     reranker_model=reranker_model,
                     cross_encoder_top_n=cross_encoder_top_n,
+                    search_mode=search_mode,
+                    table_sparse_weight=table_sparse_weight,
                 )
             self._record_retrieval_metrics(trace, chunks, "retrieval")
 
@@ -187,6 +201,8 @@ class RAGEngine:
                             reranker=reranker,
                             reranker_model=reranker_model,
                             cross_encoder_top_n=cross_encoder_top_n,
+                            search_mode=search_mode,
+                            table_sparse_weight=table_sparse_weight,
                         )
                     self._record_retrieval_metrics(trace, chunks, "retrieval_after_image")
             else:
@@ -205,7 +221,9 @@ class RAGEngine:
             # 4. Select final context chunks. retrieve() already applies the
             # requested reranker mode, so avoid a second rerank here.
             with trace.step("rerank"):
-                chunks = chunks[:top_k]
+                chunks = self._select_context_chunks(
+                    chunks, top_k, image_lazy_triggered, trace
+                )
             logger.info(f"[RAG] After context selection: {len(chunks)} chunks")
             self._record_retrieval_metrics(trace, chunks, "rerank")
             chunks = self._ensure_image_context(chunks, image_candidates, image_lazy_triggered, trace)
@@ -214,7 +232,7 @@ class RAGEngine:
 
             # 5. Build context
             with trace.step("context_build"):
-                context = self.context_builder.build(chunks)
+                context = self.context_builder.build(chunks, question=question)
                 citations = self.context_builder.build_citations(chunks)
             trace.set_metric("context_chars", len(context))
             trace.set_metric("citations_count", len(citations))
@@ -256,21 +274,40 @@ class RAGEngine:
 
         return self._question_has_image_keywords(question)
 
+    def _select_context_chunks(
+        self,
+        chunks: List[Dict[str, Any]],
+        top_k: int,
+        needs_image: bool,
+        trace: RAGTrace,
+    ) -> List[Dict[str, Any]]:
+        if not needs_image:
+            image_count = sum(
+                chunk.get("source_collection") == "image" for chunk in chunks
+            )
+            chunks = [
+                chunk for chunk in chunks
+                if chunk.get("source_collection") != "image"
+            ]
+            trace.set_metric("non_intent_images_excluded", image_count)
+        return chunks[:top_k]
+
     def _question_has_image_keywords(self, question: str) -> bool:
         normalized = question.lower()
         image_keywords = [
             "biểu đồ",
             "chart",
-            "hình",
             "figure",
-            "cơ cấu",
-            "yoy",
-            "theo khối",
-            "thị trường",
+            "đồ thị",
+            "ảnh",
+            "image",
+            "diagram",
             "diễn biến giá cổ phiếu",
             "vn-index",
         ]
-        return any(keyword in normalized for keyword in image_keywords)
+        return any(keyword in normalized for keyword in image_keywords) or bool(
+            re.search(r"\bhình(?:\s+\d+)?\b", normalized)
+        )
 
     def _build_retrieval_allocation(
         self,
@@ -469,6 +506,8 @@ Please answer based on the context above. Cite sources using [Source #N] format.
         reranker: str = "cross_encoder",
         reranker_model: Optional[str] = None,
         cross_encoder_top_n: int = 12,
+        search_mode: str = "dense",
+        table_sparse_weight: float = 1.0,
         use_cache: bool = True,
         filters: Optional[Dict] = None,
     ):
@@ -507,6 +546,8 @@ Please answer based on the context above. Cite sources using [Source #N] format.
                     "reranker": reranker,
                     "reranker_model": reranker_model,
                     "cross_encoder_top_n": cross_encoder_top_n,
+                    "search_mode": search_mode,
+                    "table_sparse_weight": table_sparse_weight,
                 },
             )
 
@@ -520,6 +561,8 @@ Please answer based on the context above. Cite sources using [Source #N] format.
                     reranker=reranker,
                     reranker_model=reranker_model,
                     cross_encoder_top_n=cross_encoder_top_n,
+                    search_mode=search_mode,
+                    table_sparse_weight=table_sparse_weight,
                 )
             self._record_retrieval_metrics(trace, chunks, "retrieval")
 
@@ -541,6 +584,8 @@ Please answer based on the context above. Cite sources using [Source #N] format.
                             reranker=reranker,
                             reranker_model=reranker_model,
                             cross_encoder_top_n=cross_encoder_top_n,
+                            search_mode=search_mode,
+                            table_sparse_weight=table_sparse_weight,
                         )
                     self._record_retrieval_metrics(trace, chunks, "retrieval_after_image")
             else:
@@ -554,14 +599,16 @@ Please answer based on the context above. Cite sources using [Source #N] format.
             image_candidates = self._get_usable_image_candidates(chunks)
 
             with trace.step("rerank"):
-                chunks = chunks[:top_k]
+                chunks = self._select_context_chunks(
+                    chunks, top_k, image_lazy_triggered, trace
+                )
             self._record_retrieval_metrics(trace, chunks, "rerank")
             chunks = self._ensure_image_context(chunks, image_candidates, image_lazy_triggered, trace)
             self._record_retrieval_metrics(trace, chunks, "context_selection")
             self._record_selected_image_metrics(trace, chunks)
 
             with trace.step("context_build"):
-                context = self.context_builder.build(chunks)
+                context = self.context_builder.build(chunks, question=question)
                 citations = self.context_builder.build_citations(chunks)
             trace.set_metric("context_chars", len(context))
             trace.set_metric("citations_count", len(citations))

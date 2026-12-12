@@ -72,6 +72,30 @@ def test_reranker_penalizes_images_for_non_image_questions() -> None:
     assert results[0]["id"] == "table-1"
 
 
+def test_reranker_uses_table_title_for_relevance() -> None:
+    query = "Doanh thu tại thị trường quốc tế ở Nhật Bản là bao nhiêu?"
+    matching_title = make_chunk(
+        score=0.5,
+        content="| Nhật Bản | 15,452 |",
+        page=3,
+        chunk_type="table",
+    )
+    matching_title["metadata"]["table_title"] = (
+        "Tóm tắt biến động kinh doanh tại thị trường quốc tế"
+    )
+    generic_title = make_chunk(
+        score=0.5,
+        content="| Nhật Bản | 15,452 |",
+        page=8,
+        chunk_type="table",
+    )
+    generic_title["metadata"]["table_title"] = "Một số giả định chính"
+
+    results = rerank_chunks(query, [generic_title, matching_title])
+
+    assert results[0]["id"] == matching_title["id"]
+
+
 def test_cross_encoder_can_force_rerank_when_candidates_fit_top_n(monkeypatch) -> None:
     class FakeModel:
         def predict(self, pairs):

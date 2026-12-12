@@ -5,18 +5,9 @@ import uuid
 import mimetypes
 from typing import Any, Dict, List
 
-import httpx
-from langfuse.openai import OpenAI
-
 from backend.app.config import get_settings
 from backend.app.core.ingestion.doclayout_detector import DocLayoutFigureDetector
-
-try:
-    from langfuse import observe
-except ImportError:
-    def observe(*args, **kwargs):
-        def decorator(fn): return fn
-        return decorator if args and callable(args[0]) else decorator
+from backend.app.core.observability import OpenAI, observe
 
 settings = get_settings()
 
@@ -48,12 +39,8 @@ If this is completely NOT a chart/graph/data table (e.g. company logo, decorativ
 """
 
 
-
 class ImageProcessor:
-    """
-    Extract images từ PDF qua LlamaParse → dùng Gemini 2.0 Flash caption.
-    Chỉ lưu chunks cho ảnh có ý nghĩa (charts/graphs), bỏ qua logo/ảnh trang trí.
-    """
+    """Detect figures with DocLayout-YOLO and index searchable captions."""
 
     def __init__(self):
         self.openai_client = OpenAI(api_key=settings.openai_api_key)
@@ -181,95 +168,6 @@ class ImageProcessor:
             "metadata": metadata,
         }
 
-    def _download_images_from_json(self, json_result: List[dict], download_path: str) -> List[Dict[str, Any]]:
-        """Download LlamaParse image artifacts with HTTP/file validation."""
-        if not json_result:
-            return []
-
-        headers = {"Authorization": f"Bearer {settings.llama_cloud_api_key}"}
-        images: List[Dict[str, Any]] = []
-
-        with httpx.Client(timeout=60.0) as client:
-            for result in json_result:
-                job_id = result.get("job_id")
-                pages = result.get("pages") or []
-                if not job_id:
-                    print("[ImageProcessor] Skipping result without job_id")
-                    continue
-
-                for page in pages:
-                    page_number = page.get("page", page.get("page_number", 1))
-                    for image in page.get("images") or []:
-                        image_name = image.get("name") or image.get("image_name")
-                        if not image_name:
-                            continue
-
-                        filename = f"{job_id}-{image_name}"
-                        if not filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                            filename += ".png"
-
-                        image_path = os.path.join(download_path, filename)
-                        image_url = f"{self.parser.base_url}/api/parsing/job/{job_id}/result/image/{image_name}"
-
-                        try:
-                            response = client.get(image_url, headers=headers)
-                            response.raise_for_status()
-                        except Exception as exc:
-                            print(f"[ImageProcessor] Download failed for {image_name}: {exc}")
-                            continue
-
-                        content_type = response.headers.get("content-type", "")
-                        if "image" not in content_type and not self._looks_like_image(response.content):
-                            print(f"[ImageProcessor] Download skipped - non-image response for {image_name}: {content_type}")
-                            continue
-
-                        with open(image_path, "wb") as f:
-                            f.write(response.content)
-
-                        images.append({
-                            **image,
-                            "path": image_path,
-                            "job_id": job_id,
-                            "page_number": page_number,
-                            "original_pdf_path": result.get("file_path"),
-                        })
-
-        return images
-
-    def _collect_local_images(self, download_path: str) -> List[Dict[str, Any]]:
-        """Fallback for reruns: reuse valid images already present on disk."""
-        if not os.path.isdir(download_path):
-            return []
-
-        images = []
-        for filename in sorted(os.listdir(download_path)):
-            if not filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                continue
-            path = os.path.join(download_path, filename)
-            if self._is_valid_image_file(path):
-                images.append({"path": path, "page_number": self._infer_page_number({"path": path})})
-
-        if images:
-            print(f"[ImageProcessor] Reusing {len(images)} local images from {download_path}")
-        return images
-
-    def _infer_page_number(self, image_data: Dict[str, Any]) -> int:
-        explicit = image_data.get("page_number") or image_data.get("page")
-        if explicit:
-            try:
-                return int(explicit)
-            except (TypeError, ValueError):
-                pass
-
-        path = image_data.get("path", "")
-        filename = os.path.basename(path)
-        match = re.search(r"(?:page_|img_p)(\d+)", filename)
-        if not match:
-            return 1
-
-        page = int(match.group(1))
-        return page + 1 if "img_p" in filename else page
-
     def _is_valid_image_file(self, image_path: str) -> bool:
         try:
             with open(image_path, "rb") as f:
@@ -286,7 +184,7 @@ class ImageProcessor:
 
     @observe(name="caption_image_llm", as_type="generation")
     def _caption_image_bytes(self, image_bytes: bytes, mime_type: str = "image/png") -> Dict:
-        """Call OpenAI gpt-4o-mini to caption an image given raw bytes."""
+        """Caption image bytes with the configured vision model."""
         import json
         import base64
 

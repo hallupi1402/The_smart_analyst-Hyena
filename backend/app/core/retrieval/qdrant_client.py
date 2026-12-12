@@ -8,30 +8,30 @@ from qdrant_client.models import (
     VectorParams,
 )
 from typing import List, Dict, Any, Optional
-import uuid
 from backend.app.config import get_settings
 from backend.app.core.retrieval.sparse_vector import encode_sparse
 
 settings = get_settings()
 
+
 class QdrantClientWrapper:
     """Manage dense text/table/image collections and their lexical sidecars."""
-    def __init__(self):
-        self.client = QdrantClient(
-            host=settings.qdrant_host,
-            port=settings.qdrant_port
-        )
-        self.embedding_dim = 1536
 
-        self.TEXT_COLLECTION = "text_chunks"
-        self.TABLE_COLLECTION = "table_chunks"
-        self.IMAGE_COLLECTION = "image_chunks"
+    def __init__(self, *, collections: dict[str, str] | None = None, with_sparse: bool = True):
+        if collections is None:
+            collections = {"text": "text_chunks", "table": "table_chunks", "image": "image_chunks"}
+        self.TEXT_COLLECTION = collections["text"]
+        self.TABLE_COLLECTION = collections["table"]
+        self.IMAGE_COLLECTION = collections["image"]
         self.SPARSE_VECTOR_NAME = "lexical"
-        self.SPARSE_COLLECTIONS = {
-            self.TEXT_COLLECTION: "text_chunks_lexical",
-            self.TABLE_COLLECTION: "table_chunks_lexical",
-            self.IMAGE_COLLECTION: "image_chunks_lexical",
-        }
+        self.SPARSE_COLLECTIONS = {}
+        if with_sparse:
+            self.SPARSE_COLLECTIONS = {
+                name: f"{name}_lexical"
+                for name in (self.TEXT_COLLECTION, self.TABLE_COLLECTION, self.IMAGE_COLLECTION)
+            }
+        self.embedding_dim = 1536
+        self.client = QdrantClient(host=settings.qdrant_host, port=settings.qdrant_port)
 
     def ensure_collections(self):
         collection = [

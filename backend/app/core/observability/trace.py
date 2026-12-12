@@ -41,6 +41,22 @@ class RAGTrace:
     def set_metric(self, key: str, value: Any) -> None:
         self.metrics[key] = value
 
+    def record_chunks(self, prefix: str, chunks: list[dict]) -> None:
+        source_counts = {"text": 0, "table": 0, "image": 0}
+        top_scores = []
+        for chunk in chunks:
+            source = chunk.get("source_collection", "text")
+            if source in source_counts:
+                source_counts[source] += 1
+            if "score" in chunk:
+                top_scores.append(round(float(chunk["score"]), 4))
+
+        self.set_metric(f"{prefix}_chunks", len(chunks))
+        self.set_metric(f"{prefix}_text_hits", source_counts["text"])
+        self.set_metric(f"{prefix}_table_hits", source_counts["table"])
+        self.set_metric(f"{prefix}_image_hits", source_counts["image"])
+        self.set_metric(f"{prefix}_top_scores", top_scores[:5])
+
     def add_tokens(self, prefix: str, usage: Dict[str, int]) -> None:
         for key, value in usage.items():
             self.tokens[f"{prefix}_{key}"] = int(value or 0)

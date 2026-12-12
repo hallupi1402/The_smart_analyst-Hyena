@@ -6,13 +6,7 @@ from typing import Any, Dict, List
 import fitz
 
 from backend.app.config import get_settings
-
-try:
-    from langfuse import observe
-except ImportError:
-    def observe(*args, **kwargs):
-        def decorator(fn): return fn
-        return decorator if args and callable(args[0]) else decorator
+from backend.app.core.observability import observe
 
 settings = get_settings()
 NUMBER_PATTERN = re.compile(r"(?<!\w)[+-]?\d[\d,.]*%?")

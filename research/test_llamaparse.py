@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from llama_parse import LlamaParse
 from llama_index.core import VectorStoreIndex, Settings
@@ -14,10 +15,11 @@ parser = LlamaParse(
 
 
 print("--- Đang bóc tách dữ liệu ---")
-documents = parser.load_data("/home/yennguyen/Hyena/Docs/test_1.xlsx")
+research_dir = Path(__file__).resolve().parent
+documents = parser.load_data(str(research_dir.parent / "Docs/test_1.xlsx"))
 
 
-output_path = "test1_sheet_0.md"
+output_path = research_dir / "test1_sheet_0.md"
 with open(output_path, "w", encoding="utf-8") as f:
     f.write(documents[0].text)
 

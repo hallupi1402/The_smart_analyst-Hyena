@@ -2,26 +2,8 @@
 
 import argparse
 import json
-import math
-import statistics
 import sys
-import time
 from pathlib import Path
-from typing import Any
-
-
-def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-
-
-def page_number(chunk: dict[str, Any]) -> int | None:
-    metadata = chunk.get("metadata") or {}
-    page = metadata.get("page", metadata.get("page_num"))
-    return int(page) if page is not None else None
 
 
 def main() -> int:
@@ -36,25 +18,21 @@ def main() -> int:
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
 
+    from backend.app.core.retrieval.qdrant_client import QdrantClientWrapper
     from backend.app.core.retrieval.retriever import MultiCollectionRetriever
+    from eval.scripts.evaluation import load_jsonl
+    from eval.scripts.page_retrieval import evaluate_pages
 
     dense_report = json.loads(args.dense_report.read_text(encoding="utf-8"))
     test_cases = load_jsonl(args.test_set)
     collections = dense_report["collections"]
+    index = QdrantClientWrapper(collections=collections)
     lexical_collections = {
-        kind: f"{collections[kind]}_lexical"
+        kind: index.SPARSE_COLLECTIONS[collections[kind]]
         for kind in ("text", "table", "image")
     }
-
-    retriever = MultiCollectionRetriever()
-    retriever.qdrant.TEXT_COLLECTION = collections["text"]
-    retriever.qdrant.TABLE_COLLECTION = collections["table"]
-    retriever.qdrant.IMAGE_COLLECTION = collections["image"]
-    retriever.qdrant.SPARSE_COLLECTIONS = {
-        collections[kind]: lexical_collections[kind]
-        for kind in ("text", "table", "image")
-    }
-    client = retriever.qdrant.client
+    retriever = MultiCollectionRetriever(qdrant=index)
+    client = index.client
     existing = {row.name for row in client.get_collections().collections}
     collisions = existing & set(lexical_collections.values())
     if collisions and not args.reuse_existing:
@@ -73,37 +51,6 @@ def main() -> int:
             retriever.qdrant.ensure_sparse_collection(collections[kind])
         sparse_count = retriever.qdrant.backfill_sparse_vectors()
 
-    query_latencies_ms = []
-    results = []
-    for case in test_cases:
-        started = time.perf_counter()
-        chunks = retriever.retrieve(
-            question=case["question"],
-            top_k_text=3,
-            top_k_table=5,
-            top_k_image=2,
-            filters={"doc_id": dense_report["document_id"]},
-            reranker="heuristic",
-            search_mode="hybrid",
-        )
-        query_latencies_ms.append((time.perf_counter() - started) * 1000)
-        ranked_pages = list(dict.fromkeys(page for chunk in chunks if (page := page_number(chunk))))
-        expected = set(case["expected_pages"])
-        rank = next(
-            (index for index, page in enumerate(ranked_pages, start=1) if page in expected),
-            None,
-        )
-        results.append(
-            {
-                "id": case["id"],
-                "expected_pages": sorted(expected),
-                "ranked_pages": ranked_pages,
-                "first_relevant_rank": rank,
-            }
-        )
-
-    total = len(results)
-    ranks = [row["first_relevant_rank"] for row in results]
     output = {
         "source_pdf": dense_report["source_pdf"],
         "source_sha256": dense_report["source_sha256"],
@@ -116,16 +63,7 @@ def main() -> int:
         "retrieval_allocation": dense_report["retrieval_allocation"],
         "reranker": dense_report["reranker"],
         "page_metric": dense_report["page_metric"],
-        "query_count": total,
-        "recall_at_1": sum(rank == 1 for rank in ranks) / total,
-        "recall_at_5": sum(rank is not None and rank <= 5 for rank in ranks) / total,
-        "mrr_at_10": sum(1 / rank for rank in ranks if rank is not None and rank <= 10) / total,
-        "query_latency_ms": {
-            "p50": round(statistics.median(query_latencies_ms), 3),
-            "p95": round(sorted(query_latencies_ms)[max(0, math.ceil(0.95 * total) - 1)], 3),
-            "scope": "OpenAI query embedding + dense/sparse Qdrant retrieval + heuristic reranking; no generation",
-        },
-        "results": results,
+        **evaluate_pages(retriever, test_cases, dense_report["document_id"], "hybrid"),
     }
     args.output_file.parent.mkdir(parents=True, exist_ok=True)
     args.output_file.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")

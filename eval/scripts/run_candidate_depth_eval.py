@@ -5,15 +5,11 @@ import json
 import time
 from collections import Counter
 from pathlib import Path
-from unittest.mock import patch
 
+from backend.app.core.retrieval.qdrant_client import QdrantClientWrapper
 from backend.app.core.retrieval.retriever import MultiCollectionRetriever
-from eval.scripts.run_retrieval_eval import (
-    evaluate_case,
-    load_jsonl,
-    summarize,
-    write_outputs,
-)
+from eval.scripts.evaluation import load_jsonl, write_outputs
+from eval.scripts.run_retrieval_eval import evaluate_case, summarize
 
 BASE_LIMITS = {"text": 3, "table": 5, "image": 2}
 
@@ -50,7 +46,7 @@ def main() -> None:
     if args.cap_modalities:
         configs += [("hybrid", depth, True) for depth in depths]
     evaluations = {config: [] for config in configs}
-    retriever = MultiCollectionRetriever()
+    qdrant = None
     if args.dense_report:
         dense_report = json.loads(args.dense_report.read_text(encoding="utf-8"))
         if dense_report["document_id"] != args.doc_id:
@@ -58,17 +54,12 @@ def main() -> None:
         collections = dense_report["collections"]
         if any(not name.startswith("eval_") for name in collections.values()):
             raise ValueError("Refusing to search non-evaluation collections")
-        retriever.qdrant.TEXT_COLLECTION = collections["text"]
-        retriever.qdrant.TABLE_COLLECTION = collections["table"]
-        retriever.qdrant.IMAGE_COLLECTION = collections["image"]
-        retriever.qdrant.SPARSE_COLLECTIONS = {
-            collections[kind]: f"{collections[kind]}_lexical"
-            for kind in ("text", "table", "image")
-        }
-        existing = {row.name for row in retriever.qdrant.client.get_collections().collections}
-        missing = set(retriever.qdrant.SPARSE_COLLECTIONS.values()) - existing
+        qdrant = QdrantClientWrapper(collections=collections)
+        existing = {row.name for row in qdrant.client.get_collections().collections}
+        missing = set(qdrant.SPARSE_COLLECTIONS.values()) - existing
         if missing:
             raise RuntimeError(f"Sparse eval collections are missing: {sorted(missing)}")
+    retriever = MultiCollectionRetriever(qdrant=qdrant)
     cases = load_jsonl(args.test_set)
     questions = [case["question"] for case in cases if case.get("answerable", True)]
     vectors = retriever.embedder.embed_batch(questions)
@@ -85,27 +76,27 @@ def main() -> None:
         question = case["question"]
         query_vector = next(query_vectors)
         # Reuse the same embedding across variants of each question.
-        with patch.object(retriever.embedder, "embed_documents", return_value=query_vector):
-            offset = index % len(configs)
-            for mode, depth, capped in configs[offset:] + configs[:offset]:
-                started = time.perf_counter()
-                results = retriever.retrieve(
-                    question,
-                    top_k_text=3 * depth,
-                    top_k_table=5 * depth,
-                    top_k_image=2 * depth,
-                    filters={"doc_id": args.doc_id},
-                    reranker="heuristic",
-                    search_mode=mode,
-                    table_sparse_weight=args.table_sparse_weight,
-                )
-                if capped:
-                    results = cap_results_by_modality(results)
-                results = results[:10]
-                latency_ms = (time.perf_counter() - started) * 1000
-                if not results or any(row["metadata"]["doc_id"] != args.doc_id for row in results):
-                    raise RuntimeError(f"Invalid document scope or empty results for {case['id']}")
-                evaluations[mode, depth, capped].append(evaluate_case(case, results, latency_ms))
+        offset = index % len(configs)
+        for mode, depth, capped in configs[offset:] + configs[:offset]:
+            started = time.perf_counter()
+            results = retriever.retrieve(
+                question,
+                query_vector=query_vector,
+                top_k_text=3 * depth,
+                top_k_table=5 * depth,
+                top_k_image=2 * depth,
+                filters={"doc_id": args.doc_id},
+                reranker="heuristic",
+                search_mode=mode,
+                table_sparse_weight=args.table_sparse_weight,
+            )
+            if capped:
+                results = cap_results_by_modality(results)
+            results = results[:10]
+            latency_ms = (time.perf_counter() - started) * 1000
+            if not results or any(row["metadata"]["doc_id"] != args.doc_id for row in results):
+                raise RuntimeError(f"Invalid document scope or empty results for {case['id']}")
+            evaluations[mode, depth, capped].append(evaluate_case(case, results, latency_ms))
         if (index + 1) % 10 == 0:
             print(f"{index + 1}/{len(cases)}")
 

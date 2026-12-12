@@ -5,13 +5,14 @@ import json
 import time
 import uuid
 from pathlib import Path
-from unittest.mock import patch
 
 from qdrant_client.models import Distance, PointStruct, VectorParams
 
+from backend.app.core.retrieval.qdrant_client import QdrantClientWrapper
 from backend.app.core.retrieval.retriever import MultiCollectionRetriever
 from backend.app.core.retrieval.sparse_vector import encode_sparse
-from eval.scripts.run_retrieval_eval import evaluate_case, load_jsonl, summarize, write_outputs
+from eval.scripts.evaluation import load_jsonl, write_outputs
+from eval.scripts.run_retrieval_eval import evaluate_case, summarize
 
 
 def split_table_rows(content: str, rows_per_chunk: int) -> list[tuple[int, int, str]]:
@@ -52,15 +53,9 @@ def main() -> int:
     test_cases = load_jsonl(args.test_set)
     document_id = dense_report["document_id"]
 
-    retriever = MultiCollectionRetriever()
-    retriever.qdrant.TEXT_COLLECTION = collections["text"]
-    retriever.qdrant.TABLE_COLLECTION = collections["table"]
-    retriever.qdrant.IMAGE_COLLECTION = collections["image"]
-    retriever.qdrant.SPARSE_COLLECTIONS = {
-        collections[kind]: f"{collections[kind]}_lexical"
-        for kind in ("text", "table", "image")
-    }
-    client = retriever.qdrant.client
+    index = QdrantClientWrapper(collections=collections)
+    retriever = MultiCollectionRetriever(qdrant=index)
+    client = index.client
     existing = {row.name for row in client.get_collections().collections}
     required_sparse = set(retriever.qdrant.SPARSE_COLLECTIONS.values())
     if not required_sparse <= existing:
@@ -122,8 +117,9 @@ def main() -> int:
             distance=Distance.COSINE,
         ),
     )
-    retriever.qdrant.SPARSE_COLLECTIONS[row_collection] = row_sparse_collection
-    retriever.qdrant.ensure_sparse_collection(row_collection)
+    row_index = QdrantClientWrapper(collections={**collections, "table": row_collection})
+    row_index.ensure_sparse_collection(row_collection)
+    row_retriever = MultiCollectionRetriever(qdrant=row_index)
     points = [
         PointStruct(
             id=chunk["id"],
@@ -141,7 +137,7 @@ def main() -> int:
         sparse_points.append(
             PointStruct(
                 id=chunk["id"],
-                vector={retriever.qdrant.SPARSE_VECTOR_NAME: sparse},
+                vector={row_index.SPARSE_VECTOR_NAME: sparse},
                 payload={"content": chunk["content"], "metadata": chunk["metadata"]},
             )
         )
@@ -164,18 +160,18 @@ def main() -> int:
     evaluations = {config: [] for config in configurations}
     for case, query_vector in zip(test_cases, query_vectors):
         for name, table_name, mode in configurations:
-            retriever.qdrant.TABLE_COLLECTION = table_name
+            search = row_retriever if table_name == row_collection else retriever
             started = time.perf_counter()
-            with patch.object(retriever.embedder, "embed_documents", return_value=query_vector):
-                results = retriever.retrieve(
-                    case["question"],
-                    top_k_text=3,
-                    top_k_table=5,
-                    top_k_image=2,
-                    filters={"doc_id": document_id},
-                    reranker="heuristic",
-                    search_mode=mode,
-                )
+            results = search.retrieve(
+                case["question"],
+                query_vector=query_vector,
+                top_k_text=3,
+                top_k_table=5,
+                top_k_image=2,
+                filters={"doc_id": document_id},
+                reranker="heuristic",
+                search_mode=mode,
+            )
             latency_ms = (time.perf_counter() - started) * 1000
             evaluations[name, table_name, mode].append(
                 evaluate_case(case, results, latency_ms)

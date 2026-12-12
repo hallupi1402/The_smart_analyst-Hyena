@@ -4,26 +4,9 @@ import argparse
 import asyncio
 import hashlib
 import json
-import math
-import statistics
 import sys
 import time
 from pathlib import Path
-from typing import Any
-
-
-def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-
-
-def page_number(chunk: dict[str, Any]) -> int | None:
-    metadata = chunk.get("metadata") or {}
-    page = metadata.get("page", metadata.get("page_num"))
-    return int(page) if page is not None else None
 
 
 def main() -> int:
@@ -42,8 +25,10 @@ def main() -> int:
 
     from backend.app.config import get_settings
     from backend.app.core.ingestion.pipeline import IngestionPipeline
+    from backend.app.core.retrieval.qdrant_client import QdrantClientWrapper
     from backend.app.core.retrieval.retriever import MultiCollectionRetriever
-    from qdrant_client import QdrantClient
+    from eval.scripts.evaluation import load_jsonl
+    from eval.scripts.page_retrieval import evaluate_pages
 
     pdf_path = args.pdf.resolve()
     test_cases = load_jsonl(args.test_set)
@@ -59,8 +44,6 @@ def main() -> int:
         "table": f"{collection_prefix}_table",
         "image": f"{collection_prefix}_image",
     }
-    client = QdrantClient(host="qdrant", port=6333, check_compatibility=False)
-    existing = {row.name for row in client.get_collections().collections}
     if args.output_file.exists():
         raise RuntimeError(f"Refusing to overwrite report: {args.output_file}")
 
@@ -70,10 +53,14 @@ def main() -> int:
             raise ValueError("The reused report was created from a different PDF")
         document_id = prior_report["document_id"]
         collection_names = prior_report["collections"]
-        if not set(collection_names.values()) <= existing:
-            raise RuntimeError("One or more collections from the prior eval report are missing")
         if any(not name.startswith("eval_") for name in collection_names.values()):
             raise RuntimeError("Refusing to reuse a non-evaluation collection")
+
+    index = QdrantClientWrapper(collections=collection_names, with_sparse=False)
+    existing = {row.name for row in index.client.get_collections().collections}
+    if args.reuse_report:
+        if not set(collection_names.values()) <= existing:
+            raise RuntimeError("One or more collections from the prior eval report are missing")
         ingestion = prior_report["ingestion"]
         indexing_seconds = prior_report["indexing_seconds"]
     else:
@@ -88,12 +75,7 @@ def main() -> int:
             raise RuntimeError(f"Evaluation collections already exist: {sorted(collisions)}")
         settings = get_settings()
         settings.upload_dir = f"/tmp/hyena_{company_slug}_dense_eval_{suffix}"
-        pipeline = IngestionPipeline()
-        pipeline.qdrant.TEXT_COLLECTION = collection_names["text"]
-        pipeline.qdrant.TABLE_COLLECTION = collection_names["table"]
-        pipeline.qdrant.IMAGE_COLLECTION = collection_names["image"]
-        pipeline.qdrant.SPARSE_COLLECTIONS = {}
-        pipeline.qdrant.ensure_collections()
+        pipeline = IngestionPipeline(qdrant=index)
 
         started = time.perf_counter()
         ingestion = asyncio.run(
@@ -105,41 +87,7 @@ def main() -> int:
         )
         indexing_seconds = time.perf_counter() - started
 
-    retriever = MultiCollectionRetriever()
-    retriever.qdrant.TEXT_COLLECTION = collection_names["text"]
-    retriever.qdrant.TABLE_COLLECTION = collection_names["table"]
-    retriever.qdrant.IMAGE_COLLECTION = collection_names["image"]
-    query_latencies_ms = []
-    results = []
-    for case in test_cases:
-        started = time.perf_counter()
-        chunks = retriever.retrieve(
-            question=case["question"],
-            top_k_text=3,
-            top_k_table=5,
-            top_k_image=2,
-            filters={"doc_id": document_id},
-            reranker="heuristic",
-            search_mode="dense",
-        )
-        query_latencies_ms.append((time.perf_counter() - started) * 1000)
-        ranked_pages = list(dict.fromkeys(page for chunk in chunks if (page := page_number(chunk))))
-        expected_pages = set(case["expected_pages"])
-        rank = next(
-            (index for index, page in enumerate(ranked_pages, start=1) if page in expected_pages),
-            None,
-        )
-        results.append(
-            {
-                "id": case["id"],
-                "expected_pages": sorted(expected_pages),
-                "ranked_pages": ranked_pages,
-                "first_relevant_rank": rank,
-            }
-        )
-
-    total = len(results)
-    ranks = [row["first_relevant_rank"] for row in results]
+    retriever = MultiCollectionRetriever(qdrant=index)
     output = {
         "source_pdf": str(pdf_path),
         "source_sha256": source_sha256,
@@ -152,16 +100,7 @@ def main() -> int:
         "page_metric": "deduplicate pages in reranked top-10 chunks; score first relevant page rank",
         "ingestion": ingestion,
         "indexing_seconds": round(indexing_seconds, 3),
-        "query_count": total,
-        "recall_at_1": sum(rank == 1 for rank in ranks) / total,
-        "recall_at_5": sum(rank is not None and rank <= 5 for rank in ranks) / total,
-        "mrr_at_10": sum(1 / rank for rank in ranks if rank is not None and rank <= 10) / total,
-        "query_latency_ms": {
-            "p50": round(statistics.median(query_latencies_ms), 3),
-            "p95": round(sorted(query_latencies_ms)[max(0, math.ceil(0.95 * total) - 1)], 3),
-            "scope": "OpenAI query embedding + Qdrant dense retrieval + heuristic reranking; no generation",
-        },
-        "results": results,
+        **evaluate_pages(retriever, test_cases, document_id, "dense"),
     }
     args.output_file.parent.mkdir(parents=True, exist_ok=True)
     args.output_file.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")

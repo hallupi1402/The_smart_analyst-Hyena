@@ -61,7 +61,7 @@ def test_hybrid_mode_uses_hybrid_search_for_each_collection(monkeypatch) -> None
     monkeypatch.setattr(
         retriever.qdrant,
         "search_hybrid",
-        lambda collection_name, dense_vector, sparse_vector, limit, filters: [
+        lambda collection_name, dense_vector, sparse_vector, limit, filters, sparse_weight: [
             make_chunk(0.5, "2025 doanh thu", 1, collection_name.split("_")[0])
         ],
     )

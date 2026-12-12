@@ -1,23 +1,17 @@
-from llama_index.core.node_parser import SentenceSplitter
-from typing import List, Dict, Any
 import uuid
-from backend.app.config import get_settings
+from typing import Any, Dict, List
 
-try:
-    from langfuse import observe
-except ImportError:
-    def observe(*args, **kwargs):
-        def decorator(fn): return fn
-        return decorator if args and callable(args[0]) else decorator
+from llama_index.core.node_parser import SentenceSplitter
+
+from backend.app.config import get_settings
+from backend.app.core.observability import observe
 
 settings = get_settings()
 
-class TextProcessor: 
-    """
-    Text processor from PDF: 
-    1. Receive parsed documents from LlamaParse
-    2. Chunk text with hierarchy
-    """
+
+class TextProcessor:
+    """Split each parsed page while retaining its document metadata."""
+
     def __init__(self):
         self.splitter = SentenceSplitter(
             chunk_size=settings.chunk_size,

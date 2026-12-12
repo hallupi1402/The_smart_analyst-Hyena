@@ -1,8 +1,8 @@
 """Tests for the RAG query pipeline."""
 import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
+from backend.app.models.query import QueryRequest
 
 
 class TestQueryAnalyzer:
@@ -36,18 +36,16 @@ class TestQuerySimilarConfig:
     """Test retrieval allocation for /query/similar."""
 
     def test_default_retrieval_allocation(self):
-        from backend.app.api.v1.query import build_retrieval_allocation
-        from backend.app.models.query import QueryRequest
-
         request = QueryRequest(question="Doanh thu?", top_k=10)
 
-        assert build_retrieval_allocation(request) == (10, 3, 5, 2)
+        options = request.retrieval_options(for_answer=False)
+        assert request.top_k == 10
+        assert (options["top_k_text"], options["top_k_table"], options["top_k_image"]) == (3, 5, 2)
         assert request.reranker == "heuristic"
         assert request.cross_encoder_top_n == 12
 
     def test_query_endpoint_preserves_explicit_retrieval_allocation(self):
         import importlib
-        from backend.app.models.query import QueryRequest
 
         query_api = importlib.import_module("backend.app.api.v1.query")
         request = QueryRequest(
@@ -58,27 +56,19 @@ class TestQuerySimilarConfig:
             top_k_image=1,
         )
 
-        async def run_query():
-            with patch.object(
-                query_api.rag_engine,
-                "query",
-                new_callable=AsyncMock,
-            ) as mock_query:
-                mock_query.return_value = {"answer": "ok", "sources": []}
-                await query_api.query(request)
-                return mock_query.call_args.kwargs
+        with patch.object(query_api, "get_rag_engine") as factory:
+            engine = factory.return_value
+            engine.query = AsyncMock(return_value={"answer": "ok", "sources": []})
+            asyncio.run(query_api.query(request))
+            engine.query.assert_awaited_once_with(request)
 
-        kwargs = asyncio.run(run_query())
-
-        assert kwargs["top_k"] == 10
-        assert kwargs["top_k_text"] == 4
-        assert kwargs["top_k_table"] == 5
-        assert kwargs["top_k_image"] == 1
+        options = request.retrieval_options(for_answer=True)
+        assert request.top_k == 10
+        assert options["top_k_text"] == 4
+        assert options["top_k_table"] == 5
+        assert options["top_k_image"] == 1
 
     def test_explicit_retrieval_allocation(self):
-        from backend.app.api.v1.query import build_retrieval_allocation
-        from backend.app.models.query import QueryRequest
-
         request = QueryRequest(
             question="Doanh thu?",
             top_k=10,
@@ -87,29 +77,27 @@ class TestQuerySimilarConfig:
             top_k_image=2,
         )
 
-        assert build_retrieval_allocation(request) == (10, 5, 8, 2)
+        options = request.retrieval_options(for_answer=False)
+        assert request.top_k == 10
+        assert (options["top_k_text"], options["top_k_table"], options["top_k_image"]) == (5, 8, 2)
 
     def test_filters_include_document_and_quarter(self):
-        from backend.app.api.v1.query import build_filters
-        from backend.app.models.query import QueryRequest
-
         request = QueryRequest(question="Doanh thu?", doc_id="report-a", quarter="Q4")
 
-        assert build_filters(request) == {"doc_id": "report-a", "quarter": "Q4"}
+        assert request.filters() == {"doc_id": "report-a", "quarter": "Q4"}
 
     def test_document_filter_bypasses_question_cache(self):
         from backend.app.core.generation.rag_engine import RAGEngine
 
-        engine = RAGEngine.__new__(RAGEngine)
-        engine.cache = MagicMock()
-        engine.analyzer = MagicMock()
+        engine = RAGEngine(
+            analyzer=MagicMock(), retriever=MagicMock(), cache=MagicMock(),
+            context_builder=MagicMock(), image_processor=MagicMock(),
+            llm=MagicMock(), model="test", trace_logger=MagicMock(),
+        )
         engine.analyzer.analyze.return_value = {}
-        engine.retriever = MagicMock()
         engine.retriever.retrieve.return_value = []
-        engine.trace_logger = MagicMock()
-
         filters = {"doc_id": "report-a"}
-        asyncio.run(engine.query("Doanh thu?", filters=filters))
+        asyncio.run(engine.query(QueryRequest(question="Doanh thu?", **filters)))
 
         engine.cache.get.assert_not_called()
         engine.cache.set.assert_not_called()
@@ -188,32 +176,30 @@ class TestContextBuilder:
         assert "value=3,593 [Source #1]" in context
 
     def test_market_question_does_not_trigger_image_intent(self):
-        from backend.app.core.generation.rag_engine import RAGEngine
+        from backend.app.core.generation.context_selection import has_image_keywords
 
-        engine = RAGEngine.__new__(RAGEngine)
-
-        assert not engine._question_has_image_keywords(
+        assert not has_image_keywords(
             "Doanh thu tại thị trường Nhật Bản năm 2025 là bao nhiêu?"
         )
-        assert engine._question_has_image_keywords("Hình 3 thể hiện doanh thu thế nào?")
+        assert has_image_keywords("Hình 3 thể hiện doanh thu thế nào?")
 
     def test_non_image_context_filters_image_candidates_before_top_k(self):
-        from backend.app.core.generation.rag_engine import RAGEngine
+        from backend.app.core.generation.context_selection import select_context
+        from backend.app.core.observability.trace import RAGTrace
 
-        engine = RAGEngine.__new__(RAGEngine)
-        trace = MagicMock()
+        trace = RAGTrace(question="Doanh thu?")
         chunks = [
             {"id": "image", "source_collection": "image"},
             {"id": "table", "source_collection": "table"},
             {"id": "text", "source_collection": "text"},
         ]
 
-        selected = engine._select_context_chunks(
+        selected = select_context(
             chunks, top_k=2, needs_image=False, trace=trace
         )
 
         assert [chunk["id"] for chunk in selected] == ["table", "text"]
-        trace.set_metric.assert_called_once_with("non_intent_images_excluded", 1)
+        assert trace.metrics["non_intent_images_excluded"] == 1
 
     def test_build_citations(self, sample_chunks):
         """Citations include required fields."""

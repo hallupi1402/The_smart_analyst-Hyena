@@ -62,7 +62,7 @@ class SemanticCache:
             return hit  # Free, instant
 
         # Run expensive RAG pipeline
-        result = await rag_engine.query(question)
+        result = await rag_engine.query(request)
 
         # Store for future use
         cache.set(question, result)

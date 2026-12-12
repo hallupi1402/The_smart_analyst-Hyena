@@ -7,17 +7,12 @@ from backend.app.config import get_settings
 from backend.app.core.ingestion.text_processor import TextProcessor
 from backend.app.core.ingestion.table_processor import TableProcessor
 from backend.app.core.ingestion.image_processor import ImageProcessor
+from backend.app.core.observability import observe
 from backend.app.core.retrieval.embedder import Embedder
 from backend.app.core.retrieval.qdrant_client import QdrantClientWrapper
 
-try:
-    from langfuse import observe
-except ImportError:
-    def observe(*args, **kwargs):
-        def decorator(fn): return fn
-        return decorator if args and callable(args[0]) else decorator
-
 settings = get_settings()
+
 
 class IngestionPipeline:
     """
@@ -29,12 +24,12 @@ class IngestionPipeline:
     3. Upsert vào các Qdrant collections tương ứng.
     """
 
-    def __init__(self):
+    def __init__(self, *, qdrant: QdrantClientWrapper | None = None):
         self.text_processor = TextProcessor()
         self.table_processor = TableProcessor()
         self.image_processor = ImageProcessor()
         self.embedder = Embedder()
-        self.qdrant = QdrantClientWrapper()
+        self.qdrant = qdrant if qdrant is not None else QdrantClientWrapper()
         
         self.parser = LlamaParse(
             api_key=settings.llama_cloud_api_key,

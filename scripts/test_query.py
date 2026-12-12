@@ -1,12 +1,15 @@
 import asyncio
 import sys
-sys.path.append("/home/yennguyen/Hyena")
+from pathlib import Path
 
-from backend.app.core.generation.rag_engine import RAGEngine
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.app.api.deps import get_rag_engine
+from backend.app.models.query import QueryRequest
 
 
 async def main():
-    engine = RAGEngine()
+    engine = get_rag_engine()
 
     questions = [
         "What was the revenue in Q4 2025?",
@@ -19,7 +22,7 @@ async def main():
         print(f"Q: {q}")
         print(f"{'='*60}")
 
-        result = await engine.query(q, top_k=3)
+        result = await engine.query(QueryRequest(question=q, top_k=3, reranker="cross_encoder"))
 
         print(f"A: {result['answer']}")
         print(f"\nSources ({len(result['sources'])} chunks):")

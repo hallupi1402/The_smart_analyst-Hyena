@@ -1,6 +1,7 @@
 """Common file formats, HTTP retries and matching rules for Hyena evaluations."""
 
 import json
+import math
 import re
 import time
 from datetime import datetime
@@ -104,6 +105,20 @@ def number_variants(value: str) -> set[str]:
         variants.add(raw.replace(".", ","))
 
     return {variant for variant in variants if variant}
+
+
+def latency_percentiles(items: list[dict[str, Any]]) -> dict[str, float | None]:
+    values = sorted(float(item["latency_ms"]) for item in items)
+    if not values:
+        return {"p50_latency_ms": None, "p95_latency_ms": None}
+
+    def percentile(percent: float) -> float:
+        index = (len(values) - 1) * percent
+        low = math.floor(index)
+        high = math.ceil(index)
+        return round(values[low] + (values[high] - values[low]) * (index - low), 2)
+
+    return {"p50_latency_ms": percentile(0.5), "p95_latency_ms": percentile(0.95)}
 
 
 def write_outputs(

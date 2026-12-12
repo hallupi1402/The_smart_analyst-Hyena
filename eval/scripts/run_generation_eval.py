@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .evaluation import load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
+    from .evaluation import latency_percentiles, load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
 else:
-    from evaluation import load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
+    from evaluation import latency_percentiles, load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
 
 
 REFUSAL_PATTERNS = [
@@ -295,6 +295,7 @@ def aggregate(items: list[dict[str, Any]]) -> dict[str, Any]:
             "citation_accuracy": 0.0,
             "unanswerable_handling": 0.0,
             "avg_latency_ms": 0.0,
+            **latency_percentiles(items),
         }
 
     total = len(items)
@@ -316,6 +317,7 @@ def aggregate(items: list[dict[str, Any]]) -> dict[str, Any]:
             sum(float(item["latency_ms"]) for item in items) / total,
             2,
         ),
+        **latency_percentiles(items),
     }
 
 
@@ -344,14 +346,15 @@ def summarize(evaluations: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def build_payload(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    doc_id = args.doc_id or case.get("doc_id")
     payload: dict[str, Any] = {
         "question": case["question"],
         "top_k": args.top_k,
         "use_cache": False,
-        "company": case.get("company"),
-        "year": case.get("year"),
-        "quarter": case.get("quarter"),
-        "doc_id": args.doc_id or case.get("doc_id"),
+        "company": None if doc_id else case.get("company"),
+        "year": None if doc_id else case.get("year"),
+        "quarter": None if doc_id else case.get("quarter"),
+        "doc_id": doc_id,
         "search_mode": args.search_mode,
     }
     if args.top_k_text is not None:

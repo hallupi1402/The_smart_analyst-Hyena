@@ -29,10 +29,12 @@ python -m eval.scripts.run_baseline \
   --llm-model YOUR_RUNTIME_LLM_MODEL \
   --vision-model YOUR_RUNTIME_VISION_MODEL \
   --embedding-model YOUR_RUNTIME_EMBEDDING_MODEL \
-  --limit 2
+  --limit 2 \
+  --dry-run
 ```
 
-Remove `--limit` for the full retrieval run. Add `--include-generation` only when
+Remove `--dry-run` to execute the pilot, then remove `--limit` for the full
+retrieval run. Add `--include-generation` only when
 the OpenAI usage budget is agreed. The runner creates a timestamped directory
 under `eval/reports/`, with `manifest.json` and `metrics.json`. Both are shareable:
 they contain hashes and aggregated metrics, not PDF content or answers. `raw/`

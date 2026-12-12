@@ -101,6 +101,7 @@ def main() -> int:
     parser.add_argument("--reports-dir", type=Path, default=Path("eval/reports"))
     parser.add_argument("--limit", type=int)
     parser.add_argument("--include-generation", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="Validate inputs and write a manifest without querying OpenAI.")
     args = parser.parse_args()
 
     if args.limit is not None and args.limit < 1:
@@ -152,6 +153,7 @@ def main() -> int:
             "profiles": {"default": None, "explicit_3_5_2": [3, 5, 2]},
             "limit": args.limit,
             "generation_included": args.include_generation,
+            "dry_run": args.dry_run,
         },
         "splits": {
             split: {
@@ -168,6 +170,10 @@ def main() -> int:
     (run_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
     )
+
+    if args.dry_run:
+        print(f"Baseline manifest: {run_dir / 'manifest.json'}")
+        return 0
 
     metrics = {}
     for split, item in splits.items():

@@ -138,6 +138,8 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 
 .chat-filters {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 8px;
 }
@@ -150,6 +152,47 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
   color: var(--text2);
   font-size: 0.78rem;
   cursor: pointer;
+}
+
+.selected-doc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--primary);
+  background: #eff6ff;
+  color: var(--primary);
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+body.dark .selected-doc-chip {
+  background: #1a2744;
+  color: #93c5fd;
+}
+
+.selected-doc-name {
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.selected-doc-clear {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+
+.selected-doc-clear:hover {
+  background: rgba(79, 110, 247, 0.16);
 }
 
 .chat-input-row {

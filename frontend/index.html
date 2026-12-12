@@ -72,6 +72,17 @@
         <select id="chat-year" title="Filter by year">
           <option value="">All years</option>
         </select>
+        <div id="selected-doc-chip" class="selected-doc-chip hidden" aria-live="polite">
+          <span class="selected-doc-icon" aria-hidden="true">📄</span>
+          <span id="selected-doc-name" class="selected-doc-name"></span>
+          <button
+            id="btn-clear-selected-doc"
+            class="selected-doc-clear"
+            type="button"
+            title="Clear selected PDF for broad search"
+            aria-label="Clear selected PDF"
+          >✕</button>
+        </div>
       </div>
       <div class="chat-input-row">
         <textarea id="chat-input" placeholder="Đặt câu hỏi về tài liệu..." rows="1"></textarea>

@@ -220,6 +220,17 @@ def get_chunk_type(chunk: dict[str, Any]) -> str:
     return normalize_text(chunk_type)
 
 
+def get_chunk_doc_id(chunk: dict[str, Any]) -> str | None:
+    metadata = chunk.get("metadata") or {}
+    doc_id = metadata.get("doc_id")
+    if doc_id is None:
+        doc_id = chunk.get("doc_id")
+    if doc_id is None:
+        return None
+    normalized = str(doc_id).strip()
+    return normalized or None
+
+
 def get_chunk_page(chunk: dict[str, Any]) -> int | None:
     metadata = chunk.get("metadata") or {}
     page = metadata.get("page")
@@ -246,10 +257,11 @@ def score_chunk(
     query_numbers: set[str],
     wants_table: bool,
     wants_image: bool,
-    page_context_scores: dict[int, float],
+    page_context_scores: dict[tuple[str | None, int], float],
 ) -> float:
     chunk_type = get_chunk_type(chunk)
     page = get_chunk_page(chunk)
+    doc_id = get_chunk_doc_id(chunk)
     content = normalize_text(chunk.get("content") or "")
     metadata = chunk.get("metadata") or {}
     table_title = metadata.get("table_title") if chunk_type == "table" else None
@@ -274,9 +286,11 @@ def score_chunk(
         rerank_score -= 0.12
 
     # Image chunks are currently generic "pending image" captions. Use strong
-    # text/table candidates on the same page as a proxy signal for image rank.
-    if chunk_type == "image" and page in page_context_scores:
-        rerank_score += page_context_scores[page] * 0.55
+    # text/table candidates on the same document and page as a proxy signal.
+    if chunk_type == "image" and page is not None:
+        page_key = (doc_id, page)
+        if page_key in page_context_scores:
+            rerank_score += page_context_scores[page_key] * 0.55
 
     if chunk_type == "table" and wants_image:
         rerank_score += 0.05
@@ -291,7 +305,7 @@ def rerank_chunks(question: str, chunks: list[dict[str, Any]]) -> list[dict[str,
     wants_table = has_any_phrase(query_text, TABLE_INTENT_TERMS) or bool(query_numbers)
     wants_image = has_any_phrase(query_text, IMAGE_INTENT_TERMS)
 
-    page_context_scores: dict[int, float] = {}
+    page_context_scores: dict[tuple[str | None, int], float] = {}
     for chunk in chunks:
         chunk_type = get_chunk_type(chunk)
         if chunk_type == "image":
@@ -301,8 +315,9 @@ def rerank_chunks(question: str, chunks: list[dict[str, Any]]) -> list[dict[str,
         if page is None:
             continue
 
-        page_context_scores[page] = max(
-            page_context_scores.get(page, 0.0),
+        page_key = (get_chunk_doc_id(chunk), page)
+        page_context_scores[page_key] = max(
+            page_context_scores.get(page_key, 0.0),
             float(chunk.get("score") or 0.0),
         )
 

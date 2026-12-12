@@ -103,6 +103,73 @@ class TestQuerySimilarConfig:
         engine.cache.set.assert_not_called()
         assert engine.retriever.retrieve.call_args.kwargs["filters"] == filters
 
+    def test_both_answer_modes_scope_retrieval_to_selected_doc_id(self):
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        engine = RAGEngine(
+            analyzer=MagicMock(), retriever=MagicMock(), cache=MagicMock(),
+            context_builder=MagicMock(), image_processor=MagicMock(),
+            llm=MagicMock(), model="test", trace_logger=MagicMock(),
+        )
+        engine.analyzer.analyze.return_value = {"intent": "fact_lookup", "data_types_needed": ["text"]}
+        engine.analyzer.build_filters.return_value = {"company": "FPT", "year": 2025}
+        engine.retriever.retrieve.return_value = [
+            {
+                "id": "chunk-a",
+                "score": 0.9,
+                "content": "FPT report A revenue",
+                "metadata": {"doc_id": "doc-a", "company": "FPT", "year": 2025, "page": 3},
+                "source_collection": "text",
+            }
+        ]
+        engine.context_builder.build.return_value = "context"
+        engine.context_builder.build_citations.return_value = [{"index": 1, "page": 3}]
+
+        completion = MagicMock()
+        completion.choices = [MagicMock(message=MagicMock(content="Answer [Source #1]"))]
+        stream_chunk = MagicMock()
+        stream_chunk.choices = [MagicMock(delta=MagicMock(content="Answer"))]
+        engine.llm.chat.completions.create.side_effect = [completion, [stream_chunk]]
+
+        request = QueryRequest(
+            question="Doanh thu FPT 2025?",
+            company="FPT",
+            year=2025,
+            doc_id="doc-a",
+        )
+        expected_filters = {"company": "FPT", "year": 2025, "doc_id": "doc-a"}
+
+        regular_result = asyncio.run(engine.query(request))
+        assert regular_result["answer"] == "Answer [Source #1]"
+        assert engine.retriever.retrieve.call_args.kwargs["filters"] == expected_filters
+
+        async def collect_stream():
+            return [event async for event in engine.stream_query(request)]
+
+        stream_events = asyncio.run(collect_stream())
+        assert {"token": "Answer"} in stream_events
+        assert {"sources": [{"index": 1, "page": 3}]} in stream_events
+        assert engine.retriever.retrieve.call_args.kwargs["filters"] == expected_filters
+        engine.analyzer.build_filters.assert_not_called()
+
+    def test_clearing_doc_id_restores_broad_search_filters(self):
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        engine = RAGEngine(
+            analyzer=MagicMock(), retriever=MagicMock(), cache=MagicMock(),
+            context_builder=MagicMock(), image_processor=MagicMock(),
+            llm=MagicMock(), model="test", trace_logger=MagicMock(),
+        )
+        engine.cache.get.return_value = None
+        engine.analyzer.analyze.return_value = {"intent": "summary", "data_types_needed": ["text"]}
+        engine.analyzer.build_filters.return_value = {}
+        engine.retriever.retrieve.return_value = []
+
+        asyncio.run(engine.query(QueryRequest(question="Tổng quan các báo cáo?")))
+
+        engine.analyzer.build_filters.assert_called_once()
+        assert engine.retriever.retrieve.call_args.kwargs["filters"] is None
+
 
 class TestContextBuilder:
     """Test ContextBuilder formatting."""

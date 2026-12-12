@@ -1,5 +1,7 @@
 from typing import Any, Dict, List
 
+from backend.app.core.generation.table_value_resolver import resolve_table_value
+
 
 class ContextBuilder:
     """
@@ -7,7 +9,7 @@ class ContextBuilder:
     Phân biệt rõ nguồn: [TEXT], [TABLE], [CHART].
     """
 
-    def build(self, chunks: List[Dict[str, Any]]) -> str:
+    def build(self, chunks: List[Dict[str, Any]], question: str | None = None) -> str:
         """
         Args:
             chunks: List từ MultiCollectionRetriever.retrieve()
@@ -27,11 +29,53 @@ class ContextBuilder:
             return "No relevant information found."
 
         parts = []
+        resolved_cells = []
         for i, chunk in enumerate(chunks, 1):
             header = self._format_header(i, chunk)
-            parts.append(f"{header}\n{chunk['content']}")
+            meta = chunk.get("metadata") or {}
+            source_type = chunk.get("source_collection", "text").upper()
+            table_title = meta.get("table_title") if source_type == "TABLE" else None
+            title_line = f"Table title: {table_title}\n" if table_title else ""
+            parts.append(f"{header}\n{title_line}{chunk['content']}")
+            if question and source_type == "TABLE":
+                match = resolve_table_value(
+                    question,
+                    chunk["content"],
+                    table_title=table_title or "",
+                    document_year=meta.get("year"),
+                )
+                if match:
+                    resolved_cells.append({**match, "source_index": i})
+
+        selected = self._select_resolved_cell(resolved_cells)
+        if selected:
+            source_index = selected["source_index"]
+            parts[source_index - 1] += (
+                "\nResolved table cell for this question: "
+                f"row={selected['row_label']}; column={selected['column']}; "
+                f"value={selected['value']} [Source #{source_index}]"
+            )
 
         return "\n\n---\n\n".join(parts)
+
+    @staticmethod
+    def _select_resolved_cell(candidates: List[Dict[str, Any]]) -> Dict[str, Any] | None:
+        if not candidates:
+            return None
+        ranked = sorted(
+            candidates,
+            key=lambda item: (item["score"], item["specificity"]),
+            reverse=True,
+        )
+        best_rank = (ranked[0]["score"], ranked[0]["specificity"])
+        tied = [
+            item for item in ranked
+            if (item["score"], item["specificity"]) == best_rank
+        ]
+        values = {(item["row_label"], item["column"], item["value"]) for item in tied}
+        if len(values) > 1:
+            return None
+        return ranked[0]
 
     def _format_header(self, index: int, chunk: Dict) -> str:
         meta = chunk.get("metadata") or {}
@@ -75,5 +119,6 @@ class ContextBuilder:
                 "page": meta.get("page_num", meta.get("page", "?")),
                 "score": round(chunk.get("score", 0), 4),
                 "preview": chunk["content"][:100] + "..." if len(chunk["content"]) > 100 else chunk["content"],
+                "text": chunk["content"],
             })
         return citations

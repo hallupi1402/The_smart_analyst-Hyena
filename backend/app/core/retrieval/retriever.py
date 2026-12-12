@@ -1,27 +1,24 @@
 from typing import Any, Dict, List, Optional
-try:
-    from langfuse import observe
-except ImportError:
-    def observe(*args, **kwargs):
-        def decorator(fn):
-            return fn
-        return decorator if args and callable(args[0]) else decorator
+
+from backend.app.core.observability import observe
 from backend.app.core.retrieval.embedder import Embedder
 from backend.app.core.retrieval.qdrant_client import QdrantClientWrapper
 from backend.app.core.retrieval.reranker import (
     get_cross_encoder_reranker,
     rerank_chunks,
 )
+from backend.app.core.retrieval.sparse_vector import encode_sparse
 
-class MultiCollectionRetriever: 
+
+class MultiCollectionRetriever:
     """
-    Search at the same time 3 collections: text, table, image. 
-    Return all results labeled with chunk_type.
+    Search text, table and image collections.
+    Label each result with its source collection.
     """
 
-    def __init__(self):
+    def __init__(self, *, qdrant: QdrantClientWrapper | None = None):
         self.embedder = Embedder()
-        self.qdrant = QdrantClientWrapper()
+        self.qdrant = qdrant if qdrant is not None else QdrantClientWrapper()
 
     @observe()
     def retrieve(
@@ -34,15 +31,20 @@ class MultiCollectionRetriever:
         reranker: str = "vector",
         reranker_model: Optional[str] = None,
         cross_encoder_top_n: int = 12,
+        search_mode: str = "dense",
+        table_sparse_weight: float = 1.0,
+        *,
+        query_vector: list[float] | None = None,
     ) -> List[Dict[str, Any]]:
         """
-        Search 3 collections at the same time, merge all results
+        Search the three collections and merge their results.
         
         Args: 
             question: user question
             top_k_text: number of text chunks to return
             top_k_table: number of table chunks to return
             top_k_image: number of image chunks to return
+            query_vector: reuse an embedding when comparing rankings for the same question.
             filters: optional filters for metadata (e.g. company, year, quarter)
 
         Returns: 
@@ -50,7 +52,9 @@ class MultiCollectionRetriever:
             Each chunk has field "chunk_type" to indicate.
         """
 
-        query_vector = self.embedder.embed_documents(question)
+        if query_vector is None:
+            query_vector = self.embedder.embed_documents(question)
+        sparse_query = encode_sparse(question) if search_mode == "hybrid" else None
         qdrant_filters = self._build_filter(filters) if filters else None
 
         text_results = self._search_collection(
@@ -58,18 +62,25 @@ class MultiCollectionRetriever:
             query_vector=query_vector,
             limit=top_k_text,
             filters=qdrant_filters,
+            search_mode=search_mode,
+            sparse_query=sparse_query,
         )
         table_results = self._search_collection(
             collection_name=self.qdrant.TABLE_COLLECTION,
             query_vector=query_vector,
             limit=top_k_table,
             filters=qdrant_filters,
+            search_mode=search_mode,
+            sparse_query=sparse_query,
+            sparse_weight=table_sparse_weight,
         )
         image_results = self._search_collection(
             collection_name=self.qdrant.IMAGE_COLLECTION,
             query_vector=query_vector,
             limit=top_k_image,
             filters=qdrant_filters,
+            search_mode=search_mode,
+            sparse_query=sparse_query,
         )
 
         for r in text_results:
@@ -107,9 +118,21 @@ class MultiCollectionRetriever:
         query_vector: list[float],
         limit: int,
         filters: Any,
+        search_mode: str = "dense",
+        sparse_query=None,
+        sparse_weight: float = 1.0,
     ) -> List[Dict[str, Any]]:
         if limit <= 0:
             return []
+        if search_mode == "hybrid" and sparse_query is not None:
+            return self.qdrant.search_hybrid(
+                collection_name=collection_name,
+                dense_vector=query_vector,
+                sparse_vector=sparse_query,
+                limit=limit,
+                filters=filters,
+                sparse_weight=sparse_weight,
+            )
         return self.qdrant.search(
             collection_name=collection_name,
             query_vector=query_vector,

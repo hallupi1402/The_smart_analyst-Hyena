@@ -15,7 +15,7 @@ def test_cross_encoder_mode_preranks_before_model_scoring(monkeypatch) -> None:
     monkeypatch.setattr(retriever.embedder, "embed_documents", lambda question: [0.1])
     monkeypatch.setattr(retriever, "_build_filter", lambda filters: None)
 
-    def fake_search(collection_name, query_vector, limit, filters):
+    def fake_search(collection_name, query_vector, limit, filters, **kwargs):
         chunk_type = collection_name.split("_")[0]
         return [
             make_chunk(
@@ -52,3 +52,28 @@ def test_cross_encoder_mode_preranks_before_model_scoring(monkeypatch) -> None:
 
     assert len(results) == 8
     assert results[0]["reranker_score"] == 1.0
+
+
+def test_hybrid_mode_uses_hybrid_search_for_each_collection(monkeypatch) -> None:
+    retriever = MultiCollectionRetriever()
+    monkeypatch.setattr(retriever.embedder, "embed_documents", lambda question: [0.1])
+    monkeypatch.setattr(retriever, "_build_filter", lambda filters: None)
+    monkeypatch.setattr(
+        retriever.qdrant,
+        "search_hybrid",
+        lambda collection_name, dense_vector, sparse_vector, limit, filters, sparse_weight: [
+            make_chunk(0.5, "2025 doanh thu", 1, collection_name.split("_")[0])
+        ],
+    )
+    monkeypatch.setattr(
+        retriever.qdrant,
+        "search",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("dense-only search used")),
+    )
+
+    results = retriever.retrieve(
+        "doanh thu 2025", top_k_text=1, top_k_table=1, top_k_image=1,
+        search_mode="hybrid",
+    )
+
+    assert len(results) == 3

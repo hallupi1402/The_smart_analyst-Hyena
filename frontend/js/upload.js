@@ -154,14 +154,87 @@ const Upload = (() => {
 
 const DocList = (() => {
   let docs = {}; // docId → doc object
+  let selectedDocId = null;
+
+  function getSelectedDoc() {
+    return selectedDocId ? (docs[selectedDocId] || null) : null;
+  }
+
+  function getSelectedDocId() {
+    const doc = getSelectedDoc();
+    return doc ? doc.doc_id : null;
+  }
+
+  function syncSelectedDocChip() {
+    const chip = document.getElementById('selected-doc-chip');
+    const nameEl = document.getElementById('selected-doc-name');
+    if (!chip || !nameEl) return;
+
+    const doc = getSelectedDoc();
+    if (!doc) {
+      nameEl.textContent = '';
+      chip.removeAttribute('title');
+      chip.classList.add('hidden');
+      return;
+    }
+
+    const label = doc.filename || doc.doc_id;
+    nameEl.textContent = label;
+    chip.title = `${label} (${doc.company} · ${doc.year}) — ${doc.doc_id}`;
+    chip.classList.remove('hidden');
+  }
+
+  function setChatFilterValues(company = '', year = '') {
+    const chatCompany = document.getElementById('chat-company');
+    const chatYear = document.getElementById('chat-year');
+    if (chatCompany) chatCompany.value = company;
+    if (chatYear) chatYear.value = year;
+  }
+
+  function selectDocument(docId) {
+    const doc = docs[docId];
+    if (!doc) {
+      clearSelection();
+      return;
+    }
+    selectedDocId = docId;
+    setChatFilterValues(doc.company || '', doc.year ? String(doc.year) : '');
+    render();
+    syncSelectedDocChip();
+  }
+
+  function clearSelection({ clearFilters = true } = {}) {
+    selectedDocId = null;
+    if (clearFilters) {
+      setChatFilterValues('', '');
+    }
+    render();
+    syncSelectedDocChip();
+  }
+
+  function handleChatFilterChange() {
+    const doc = getSelectedDoc();
+    if (!doc) return;
+    const company = document.getElementById('chat-company')?.value || '';
+    const year = document.getElementById('chat-year')?.value || '';
+    const docYear = doc.year ? String(doc.year) : '';
+    if (company !== (doc.company || '') || year !== docYear) {
+      clearSelection({ clearFilters: false });
+    }
+  }
 
   async function refresh() {
     try {
       const list = await Api.listDocuments();
       docs = {};
       list.forEach(d => { docs[d.doc_id] = d; });
+      if (selectedDocId && !docs[selectedDocId]) {
+        selectedDocId = null;
+        setChatFilterValues('', '');
+      }
       render();
       updateFilters();
+      syncSelectedDocChip();
     } catch (e) {
       console.error('Failed to load docs', e);
     }
@@ -171,6 +244,7 @@ const DocList = (() => {
     docs[doc.doc_id] = { ...(docs[doc.doc_id] || {}), ...doc };
     render();
     updateFilters();
+    syncSelectedDocChip();
   }
 
   function render() {
@@ -190,7 +264,7 @@ const DocList = (() => {
     }
 
     container.innerHTML = filtered.map(d => `
-      <div class="doc-item" data-id="${d.doc_id}">
+      <div class="doc-item${d.doc_id === selectedDocId ? ' active' : ''}" data-id="${d.doc_id}">
         <div class="doc-item-header">
           <span class="doc-item-name" title="${escapeHtml(d.filename)}">${escapeHtml(d.filename)}</span>
           <div class="doc-item-actions">
@@ -216,12 +290,7 @@ const DocList = (() => {
 
     container.querySelectorAll('.doc-item').forEach(el => {
       el.addEventListener('click', () => {
-        container.querySelectorAll('.doc-item').forEach(e => e.classList.remove('active'));
-        el.classList.add('active');
-        const doc = docs[el.dataset.id];
-        // Pre-fill chat filters
-        document.getElementById('chat-company').value = doc.company;
-        if (doc.year) document.getElementById('chat-year').value = doc.year;
+        selectDocument(el.dataset.id);
       });
     });
 
@@ -236,8 +305,14 @@ const DocList = (() => {
         try {
           await Api.deleteDocument(docId);
           Upload.stopPolling(docId);
+          const wasSelected = docId === selectedDocId;
           delete docs[docId];
-          render();
+          if (wasSelected) {
+            clearSelection({ clearFilters: true });
+          } else {
+            render();
+            syncSelectedDocChip();
+          }
           updateFilters();
           showToast('Đã xóa tài liệu và dữ liệu vector.', 'success');
         } catch (error) {
@@ -260,7 +335,7 @@ const DocList = (() => {
       const sel = document.getElementById(id);
       const cur = sel.value;
       sel.innerHTML = `<option value="">All ${id.includes('company') ? 'companies' : 'years'}</option>`
-        + values.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v}</option>`).join('');
+        + values.map(v => `<option value="${escapeHtml(v)}" ${v === cur ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('');
     };
 
     updateSelect('filter-company', companies);
@@ -273,5 +348,14 @@ const DocList = (() => {
   document.getElementById('filter-company').addEventListener('change', render);
   document.getElementById('filter-year').addEventListener('change', render);
 
-  return { refresh, addOrUpdate, render };
+  return {
+    refresh,
+    addOrUpdate,
+    render,
+    selectDocument,
+    clearSelection,
+    getSelectedDoc,
+    getSelectedDocId,
+    handleChatFilterChange,
+  };
 })();

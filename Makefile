@@ -23,7 +23,7 @@ dev:
 	uv run uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
 
 test:
-	cd backend && pytest tests/ -v
+	python -m pytest backend/tests eval/tests -v
 
 # run only Qdrant and Redis (dev mode)
 infra:

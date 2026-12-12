@@ -46,14 +46,20 @@ const Api = {
 
   /* ─── Query ─── */
 
-  async query(question, options = {}) {
-    const body = {
+  buildQueryBody(question, options = {}) {
+    const year = options.year ? parseInt(options.year, 10) : null;
+    return {
       question,
       top_k: options.topK || 5,
       company: options.company || null,
-      year: options.year ? parseInt(options.year) : null,
+      doc_id: options.docId || null,
+      year: Number.isNaN(year) ? null : year,
       quarter: options.quarter || null,
     };
+  },
+
+  async query(question, options = {}) {
+    const body = this.buildQueryBody(question, options);
     const res = await fetch(`${API_BASE}/query/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -68,13 +74,7 @@ const Api = {
 
   /** Streaming query — gọi callback(token) với mỗi token */
   async queryStream(question, options = {}, onToken, onDone, onError) {
-    const body = {
-      question,
-      top_k: options.topK || 5,
-      company: options.company || null,
-      year: options.year ? parseInt(options.year) : null,
-      quarter: options.quarter || null,
-    };
+    const body = this.buildQueryBody(question, options);
     try {
       const res = await fetch(`${API_BASE}/query/stream`, {
         method: 'POST',
@@ -99,12 +99,15 @@ const Api = {
           if (!line.startsWith('data: ')) continue;
           const data = line.slice(6).trim();
           if (data === '[DONE]') { onDone && onDone(sources); return; }
+          let json;
           try {
-            const json = JSON.parse(data);
-            if (json.token) onToken && onToken(json.token);
-            if (json.sources) sources = json.sources;
-            if (json.error) throw new Error(json.error);
-          } catch (e) { /* skip malformed */ }
+            json = JSON.parse(data);
+          } catch (e) {
+            continue; // skip malformed SSE line
+          }
+          if (json.token) onToken && onToken(json.token);
+          if (json.sources) sources = json.sources;
+          if (json.error) throw new Error(json.error);
         }
       }
       onDone && onDone(sources);

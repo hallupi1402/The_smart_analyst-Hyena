@@ -1,7 +1,7 @@
 from io import BytesIO
 from urllib.error import HTTPError
 
-from eval.scripts import run_retrieval_eval
+from eval.scripts import evaluation
 from eval.scripts.run_retrieval_eval import (
     evaluate_case,
     classify_missing_evidence,
@@ -161,13 +161,13 @@ def test_post_json_retries_rate_limit(monkeypatch) -> None:
         return response
 
     monkeypatch.setattr(
-        run_retrieval_eval,
+        evaluation,
         "urlopen",
         fake_urlopen,
     )
-    monkeypatch.setattr(run_retrieval_eval.time, "sleep", waits.append)
+    monkeypatch.setattr(evaluation.time, "sleep", waits.append)
 
-    result = run_retrieval_eval.post_json(
+    result = evaluation.post_json(
         "http://example.test",
         {"question": "test"},
     )

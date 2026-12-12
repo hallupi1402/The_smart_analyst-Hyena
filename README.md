@@ -4,50 +4,65 @@ An enterprise-grade **Multimodal RAG** (Retrieval-Augmented Generation) system b
 
 ![Architecture Diagram](https://img.shields.io/badge/Architecture-MUltimodal_RAG-blue) ![Docker](https://img.shields.io/badge/Docker-Ready-green) ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688)
 
-## 🌟 Key Features & Optimizations
+## Project map
 
-*   **Multimodal RAG Pipelines:** Simultaneously processes and retrieves across Text, Tables, and Images from dense financial PDF reports.
-*   **High-Fidelity Ingestion:** Integrates **LlamaParse** to accurately reconstruct multi-page PDF tables into Markdown, eliminating data hallucinations common in standard OCR or naive text splitting.
-*   **Two-Stage Retrieval System:**
-    *   **Bi-Encoder (Qdrant):** Casts a wide search net to retrieve the Top-20 candidate chunks at high speed.
-    *   **Cross-Encoder Reranking (`bge-reranker-v2-m3`):** Semantically re-scores and filters candidates down to the Top-5 most accurate contexts, drastically improving answer precision.
-*   **2-Tier Semantic Caching (Redis):** Implements exact-match hashing and cosine-similarity lookup (92% threshold). Resolves repeated or paraphrased queries in ~50ms with zero LLM calls — reducing OpenAI inference costs by an estimated 40–70% under enterprise FAQ workloads.
-*   **Asynchronous Ingestion Engine:** Offloads heavy LlamaParse processing and OpenAI vectorized embedding generation to background **Celery workers** and Redis, ensuring the main FastAPI serving threads remain responsive (under 200ms) during bulk document uploads.
-*   **Enterprise Security & Reliability:** 
-    *   **Payload Filtering:** Strictly scopes vector searches by metadata (e.g., Company Ticker, Fiscal Year), guaranteeing zero context leakage between different corporate reports.
-    *   **Sliding Window Rate Limiter:** Protects API endpoints against abuse and manages API token burn rates.
-*   **Production-Ready Infrastructure:** A fully Dockerized 5-service stack (FastAPI, Celery, Qdrant, Redis, Nginx) with shared storage volumes and health checks, deployable from zero with a single command.
+| Where to start | Responsibility |
+|---|---|
+| [backend/app/main.py](backend/app/main.py) | FastAPI entry point. [api/v1](backend/app/api/v1) handles HTTP and SSE. [api/deps.py](backend/app/api/deps.py) builds the query dependencies on first use. |
+| [core/document_store.py](backend/app/core/document_store.py) | Redis document records and progress shared by the upload routes and Celery worker. |
+| [core/ingestion](backend/app/core/ingestion) | Parse pages, extract text, tables and chart captions, then embed and index the chunks. |
+| [models/query.py](backend/app/models/query.py) | Query input, explicit filters and allocation of text, table and image candidates. |
+| [core/retrieval](backend/app/core/retrieval) | Dense and sparse vectors, Qdrant collections, search and ranking. |
+| [core/generation](backend/app/core/generation) | Analyze the question, select evidence, resolve table cells, build citations and generate the answer. |
+| [core/cache](backend/app/core/cache) and [core/observability](backend/app/core/observability) | Optional answer cache, request traces, token accounting and cost estimates. |
+| [frontend](frontend) | Upload, chat, source previews and monitoring. |
+| [eval](eval) | Reusable evaluation runners, labeled test sets and local reports. [evaluation.py](eval/scripts/evaluation.py) owns file formats, HTTP retries and normalization. [page_retrieval.py](eval/scripts/page_retrieval.py) scores dense and hybrid page rankings. |
+| [scripts](scripts) | Operational commands and manual ingestion, query and image diagnostics. |
+| [research](research) | Standalone experiments, including [image extraction](research/image_extraction) and [RAGAS inspection](research/ragas). |
+| [Docs](Docs) | Sample reports, design notes and upgrade plans. |
 
----
+The web entry point is `backend.app.main:app`. Runtime settings live in
+[backend/app/config.py](backend/app/config.py). The top-level `main.py` and
+`config.py` are unused placeholders.
 
-## 🏗 System Architecture
+## Data flow
 
 ```mermaid
-graph TD
-    A[PDF Upload] --> B[FastAPI Endpoint]
-    B --> C[Celery Worker Queue]
-    C -->|Extract| D[LlamaParse]
-    D --> E[Data Processor]
-    
-    E -->|Split| F1[Text Chunks]
-    E -->|Extract| F2[Table Markdown]
-    E -->|Crop| F3[Image Summaries]
-    
-    F1 --> G[OpenAI Embedding]
-    F2 --> G
-    F3 --> G
-    
-    G --> H[(Qdrant Vector DB)]
-    
-    I[User Query] --> J{Semantic Cache}
-    J -->|Cache Hit| K[Instant Response]
-    J -->|Cache Miss| L[Intent Analyzer]
-    
-    L --> M[Bi-Encoder Retrieval - Top 20]
-    M --> N[Cross-Encoder Reranker - Top 5]
-    N --> O[LLM Synthesis]
-    O --> P[Cache Result]
-    P --> K
+flowchart LR
+    Upload[Upload PDF] --> Queue[Celery via Redis]
+    Queue --> Pipeline[IngestionPipeline]
+    Upload --> Store[DocumentStore]
+    Queue --> Store
+    Pipeline --> Parse[LlamaParse]
+    Pipeline --> Crop[DocLayout-YOLO and captions]
+    Parse --> Embed[Text embeddings]
+    Crop --> Embed
+    Embed --> DB[(Qdrant)]
+    Query[QueryRequest] --> Engine[RAGEngine]
+    Engine --> Search[MultiCollectionRetriever]
+    Similar[Retrieval only] --> Search
+    Search --> DB
+    Search -->|Ranked evidence| Engine
+    Engine --> Select[Context selection]
+    Select --> Build[ContextBuilder]
+    Build --> Answer[LLM answer and citations]
+```
+
+Both answer routes share evidence preparation in [RAGEngine](backend/app/core/generation/rag_engine.py).
+The regular route can reuse cached answers. The stream sends tokens and then sources.
+The retrieval-only route skips generation and uses a smaller candidate pool.
+When any modality limit is explicit, omitted modalities receive zero candidates in the first search.
+
+For Python callers, use the same request as the HTTP routes. The default reranker is
+`heuristic`. Specify `reranker="cross_encoder"` to match the old direct Python default.
+
+```python
+from backend.app.api.deps import get_rag_engine
+from backend.app.models.query import QueryRequest
+
+async def ask(question: str, doc_id: str):
+    request = QueryRequest(question=question, doc_id=doc_id)
+    return await get_rag_engine().query(request)
 ```
 
 ---
@@ -72,8 +87,8 @@ Start the entire 5-service stack (FastAPI Backend, Celery Worker, Redis, Qdrant,
 ```bash
 make up
 ```
-*   **Frontend UI:** `http://localhost:8000`
-*   **Swagger API Docs:** `http://localhost:8000/docs`
+*   **Frontend UI:** `http://localhost/`
+*   **Swagger API Docs:** `http://localhost:8001/docs`
 
 ---
 
@@ -104,6 +119,8 @@ make dev-all
 ---
 
 ## 📚 API Reference
+
+Examples use the local development port. For Docker Compose, use port 8001.
 
 Here are the primary endpoints for interacting with the Hyena system.
 
@@ -140,8 +157,7 @@ Ask contextualized RAG questions against your ingested documents.
       "preview": "| Unit: Billion VND | 2024 | 2025 | YoY |"
     }
   ],
-  "question": "What is the total revenue for FPT in 2025?",
-  "cached": false
+  "question": "What is the total revenue for FPT in 2025?"
 }
 ```
 
@@ -161,10 +177,10 @@ Monitor Semantic Cache performance and utilization.
 
 ## 🧪 Testing
 
-The test suite mock-tests the ingestion, extraction, and generation pipelines without burning actual API credits. Run unit tests using pytest:
+Run from the repository root. Some query analyzer tests call the configured model. Manual scripts and research experiments are outside default pytest discovery.
 
 ```bash
-uv run python -m pytest backend/tests/ -v
+make test
 ```
 
 ---
@@ -172,7 +188,7 @@ uv run python -m pytest backend/tests/ -v
 ## 🛠 Tech Stack
 *   **Language:** Python 3.12, Vanilla JS
 *   **Frameworks:** FastAPI, Celery
-*   **AI/ML:** OpenAI (GPT-4o-mini, text-embedding-3-small), BAAI/bge-reranker-v2-m3
+*   **AI/ML:** OpenAI (GPT-4o-mini, text-embedding-3-small), optional cross-encoder reranking
 *   **Data Processors:** LlamaParse
 *   **Storage & DB:** Qdrant (Vector Database), Redis (Message Broker & Cache)
 *   **Infra:** Docker Compose, Nginx

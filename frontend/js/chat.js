@@ -26,6 +26,17 @@ const Chat = (() => {
       document.getElementById('source-viewer').classList.add('hidden');
     });
 
+    // Selected PDF scope controls
+    document.getElementById('btn-clear-selected-doc')?.addEventListener('click', () => {
+      DocList.clearSelection();
+    });
+    document.getElementById('chat-company').addEventListener('change', () => {
+      DocList.handleChatFilterChange();
+    });
+    document.getElementById('chat-year').addEventListener('change', () => {
+      DocList.handleChatFilterChange();
+    });
+
     // Example queries
     document.querySelectorAll('.example-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -45,6 +56,12 @@ const Chat = (() => {
 
     const company = document.getElementById('chat-company').value;
     const year    = document.getElementById('chat-year').value;
+    const selectedDocId = DocList.getSelectedDocId();
+    const queryOptions = {
+      company: company || null,
+      year: year || null,
+      docId: selectedDocId || null,
+    };
 
     // Clear input
     input.value = '';
@@ -68,7 +85,7 @@ const Chat = (() => {
 
       await Api.queryStream(
         question,
-        { company: company || null, year: year || null },
+        queryOptions,
         // onToken
         (token) => {
           fullText += token;
@@ -88,7 +105,7 @@ const Chat = (() => {
           console.warn('Stream failed, falling back to regular query:', err);
           // Fallback to regular query
           try {
-            const result = await Api.query(question, { company: company || null, year: year || null });
+            const result = await Api.query(question, queryOptions);
             assistantMsgEl.querySelector('.msg-bubble').innerHTML = renderMarkdown(result.answer);
             if (result.sources && result.sources.length > 0) {
               pendingSources = result.sources;

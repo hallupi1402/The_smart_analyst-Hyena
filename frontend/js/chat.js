@@ -2,7 +2,6 @@
 
 const Chat = (() => {
   let isLoading = false;
-  let pendingSources = [];
 
   function init() {
     const input  = document.getElementById('chat-input');
@@ -95,7 +94,6 @@ const Chat = (() => {
         // onDone
         (sources) => {
           if (sources && sources.length > 0) {
-            pendingSources = sources;
             renderCitations(assistantMsgEl, sources);
           }
           setLoading(false);
@@ -108,7 +106,6 @@ const Chat = (() => {
             const result = await Api.query(question, queryOptions);
             assistantMsgEl.querySelector('.msg-bubble').innerHTML = renderMarkdown(result.answer);
             if (result.sources && result.sources.length > 0) {
-              pendingSources = result.sources;
               renderCitations(assistantMsgEl, result.sources);
             }
           } catch (e2) {
@@ -136,6 +133,7 @@ const Chat = (() => {
       </div>
     `;
     messages.appendChild(div);
+    if (sources.length) attachCitationClickHandlers(div.querySelector('.msg-body'), sources);
     scrollToBottom(messages);
     return div;
   }
@@ -180,7 +178,7 @@ const Chat = (() => {
     const div = document.createElement('div');
     div.innerHTML = renderCitationsHtml(sources);
     body.appendChild(div.firstElementChild);
-    attachCitationClickHandlers(body);
+    attachCitationClickHandlers(body, sources);
   }
 
   function renderCitationsHtml(sources) {
@@ -195,11 +193,11 @@ const Chat = (() => {
     return `<div class="msg-citations">📎 Sources: ${tags}</div>`;
   }
 
-  function attachCitationClickHandlers(container) {
+  function attachCitationClickHandlers(container, sources) {
     container.querySelectorAll('.citation-tag').forEach(btn => {
       btn.addEventListener('click', () => {
         const idx = parseInt(btn.dataset.index);
-        const source = pendingSources.find(s => s.index === idx);
+        const source = sources.find(s => s.index === idx);
         if (source) showSourceViewer([source]);
       });
     });
@@ -213,11 +211,12 @@ const Chat = (() => {
     title.textContent = `📎 Sources (${sources.length})`;
     content.innerHTML = sources.map(s => {
       const icon = { table: '📈 TABLE', image: '📉 CHART', text: '📝 TEXT' }[s.type] || '📌';
+      const sourceLabel = s.filename ? `${s.filename} · ${s.company}` : s.company;
       return `
         <div class="source-card">
           <div class="source-card-header">
             <span>${icon}</span>
-            <span>${escapeHtml(s.company)} · Page ${s.page}</span>
+            <span>${escapeHtml(sourceLabel)} · Page ${escapeHtml(String(s.page))}</span>
             <span style="margin-left:auto;color:var(--text3)">score: ${s.score}</span>
           </div>
           <div class="source-card-body ${s.type === 'table' ? 'table-content' : ''}">${escapeHtml(s.preview)}</div>

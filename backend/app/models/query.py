@@ -56,9 +56,14 @@ class QueryRequest(BaseModel):
 class SourceDocument(BaseModel):
     """1 source citation trả về frontend — khớp với ContextBuilder.build_citations()"""
     index: int
+    doc_id: Optional[str] = None
+    chunk_id: Optional[str] = None
     type: str          # text | table | image
     company: str
+    filename: Optional[str] = None
     page: Any          # int hoặc "?"
+    table_id: Optional[str] = None
+    image_path: Optional[str] = None
     score: float
     preview: str
     text: Optional[str] = None

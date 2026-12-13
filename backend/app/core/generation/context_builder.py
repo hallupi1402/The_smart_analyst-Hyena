@@ -114,9 +114,14 @@ class ContextBuilder:
             meta = chunk.get("metadata") or {}
             citations.append({
                 "index": i,
+                "doc_id": meta.get("doc_id"),
+                "chunk_id": chunk.get("id"),
                 "type": chunk.get("source_collection", "text"),
                 "company": meta.get("company", "Unknown"),
+                "filename": meta.get("original_filename"),
                 "page": meta.get("page_num", meta.get("page", "?")),
+                "table_id": meta.get("table_id"),
+                "image_path": meta.get("image_path"),
                 "score": round(chunk.get("score", 0), 4),
                 "preview": chunk["content"][:100] + "..." if len(chunk["content"]) > 100 else chunk["content"],
                 "text": chunk["content"],

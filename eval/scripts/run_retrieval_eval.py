@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .evaluation import load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
+    from .evaluation import latency_percentiles, load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
 else:
-    from evaluation import load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
+    from evaluation import latency_percentiles, load_jsonl, normalize_number, normalize_text, number_variants, post_json, write_outputs
 
 
 def get_chunk_page(chunk: dict[str, Any]) -> int | None:
@@ -334,6 +334,7 @@ def aggregate_metrics(items: list[dict[str, Any]]) -> dict[str, Any]:
             "page_accuracy": 0.0,
             "chunk_type_accuracy": 0.0,
             "avg_latency_ms": 0.0,
+            **latency_percentiles(items),
         }
 
     total = len(items)
@@ -360,6 +361,7 @@ def aggregate_metrics(items: list[dict[str, Any]]) -> dict[str, Any]:
             sum(float(item["latency_ms"]) for item in items) / total,
             2,
         ),
+        **latency_percentiles(items),
     }
 
 
@@ -457,13 +459,15 @@ def main() -> int:
             evaluations.append(evaluate_case(case, [], latency_ms=0.0))
             continue
 
+        doc_id = args.doc_id or case.get("doc_id")
         payload = {
             "question": case["question"],
+            "use_cache": False,
             "top_k": args.top_k,
-            "company": case.get("company"),
-            "year": case.get("year"),
-            "quarter": case.get("quarter"),
-            "doc_id": args.doc_id or case.get("doc_id"),
+            "company": None if doc_id else case.get("company"),
+            "year": None if doc_id else case.get("year"),
+            "quarter": None if doc_id else case.get("quarter"),
+            "doc_id": doc_id,
             "reranker": args.reranker,
             "search_mode": args.search_mode,
             "cross_encoder_top_n": args.cross_encoder_top_n,

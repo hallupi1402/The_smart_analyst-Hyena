@@ -8,25 +8,34 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "llama-index-core==0.11.0",
-    "llama-index-embeddings-openai>=0.2.0",
-    "llama-index-llms-openai>=0.2.0",
-    "llama-parse==0.5.0",
+    "aiofiles>=24.0.0",
+    "celery[redis]==5.4.0",
+    "fastapi==0.115.0",
+    "google-genai==2.10.0",
+    "llama-index-core==0.12.0",
+    "llama-index-embeddings-openai>=0.3.0",
+    "llama-index-llms-openai>=0.3.0",
+    "llama-parse==0.6.94",
     "llmsherpa>=0.1.4",
     "python-dotenv>=1.2.1",
-    "openai>=1.0.0",
-    "sentence-transformers>=5.2.3",
+    "openai>=1.50.0",
+    "pydantic-settings>=2.0.0",
+    "python-multipart==0.0.9",
+    "qdrant-client==1.18.0",
+    "redis==5.2.0",
+    "sentence-transformers==5.6.0",
     "pymupdf>=1.27.2.3",
     "pillow>=10.4.0",
     "langfuse>=2.50.0",
     "ragas>=0.0.22",
     "langchain-openai>=1.1.9",
     "datasets>=5.0.0",
+    "doclayout-yolo>=0.0.4",
+    "uvicorn[standard]==0.32.0",
 ]
 
 [dependency-groups]
 dev = [
-    "doclayout-yolo>=0.0.4",
     "httpx>=0.28.1",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",

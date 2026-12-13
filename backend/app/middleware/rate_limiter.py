@@ -1,5 +1,5 @@
 """
-Sliding Window Rate Limiter — Redis-backed.
+Fixed Window Rate Limiter — Redis-backed.
 
 Limits: MAX_REQUESTS per WINDOW_SECONDS per IP address.
 Returns 429 Too Many Requests when exceeded.
@@ -17,8 +17,8 @@ from backend.app.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-MAX_REQUESTS = 20     # per window
-WINDOW_SECONDS = 60   # sliding window duration
+MAX_REQUESTS = 120    # per window
+WINDOW_SECONDS = 60   # fixed window duration
 
 
 class RateLimiterMiddleware(BaseHTTPMiddleware):
@@ -51,10 +51,10 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         key = f"ratelimit:{ip}"
 
         try:
-            # Sliding window: increment + set TTL atomically
+            # Keep the first request's expiry so blocked retries cannot extend the window.
             pipe = self.redis.pipeline()
             pipe.incr(key)
-            pipe.expire(key, WINDOW_SECONDS)
+            pipe.expire(key, WINDOW_SECONDS, nx=True)
             count, _ = pipe.execute()
 
             # Set headers like GitHub API does

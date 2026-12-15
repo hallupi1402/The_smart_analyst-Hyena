@@ -86,6 +86,91 @@ class TestQuerySimilarConfig:
 
         assert request.filters() == {"doc_id": "report-a", "quarter": "Q4"}
 
+    def test_execution_mode_defaults_to_direct_and_accepts_adaptive(self):
+        assert QueryRequest(question="Revenue?").execution_mode == "direct"
+        assert QueryRequest(question="Revenue?", execution_mode="adaptive").execution_mode == "adaptive"
+
+    def test_adaptive_mode_selects_agent_for_comparison(self):
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        assert RAGEngine._select_execution_mode(
+            "adaptive", {"intent": "comparison", "sub_questions": ["a"]}
+        ) == "agent"
+        assert RAGEngine._select_execution_mode(
+            "adaptive", {"intent": "fact_lookup", "sub_questions": ["a"]}
+        ) == "direct"
+
+    def test_financial_number_parser_handles_vietnamese_grouping(self):
+        from decimal import Decimal
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        assert RAGEngine._parse_financial_number("6,132 tỷ đồng") == Decimal("6132")
+        assert RAGEngine._parse_financial_number("11,6%") == Decimal("11.6")
+
+    def test_agent_tool_routes_numeric_question_to_table_collection(self):
+        from backend.app.core.generation.rag_engine import AgentState, RAGEngine
+
+        retriever = MagicMock()
+        retriever.retrieve.return_value = []
+        engine = RAGEngine(
+            analyzer=MagicMock(), retriever=retriever, context_builder=MagicMock(),
+            image_processor=MagicMock(), llm=MagicMock(), model="test",
+            trace_logger=MagicMock(),
+        )
+        state = AgentState([], [], [])
+
+        engine._run_agent_tool(
+            "Doanh thu năm 2025 là bao nhiêu?", {}, None,
+            {"top_k_text": 6, "top_k_table": 10, "top_k_image": 3},
+            MagicMock(), state,
+        )
+
+        options = retriever.retrieve.call_args.kwargs
+        assert options["top_k_text"] == 6
+        assert options["top_k_table"] == 10
+        assert options["top_k_image"] == 0
+        assert state.executed_queries == ["Doanh thu năm 2025 là bao nhiêu?"]
+
+    def test_agent_text_tool_keeps_table_retrieval_available(self):
+        from backend.app.core.generation.rag_engine import AgentState, RAGEngine
+
+        retriever = MagicMock()
+        engine = RAGEngine(
+            analyzer=MagicMock(), retriever=retriever, context_builder=MagicMock(),
+            image_processor=MagicMock(), llm=MagicMock(), model="test",
+            trace_logger=MagicMock(),
+        )
+
+        engine._run_agent_tool(
+            "What explains the business performance?", {}, None,
+            {"top_k_text": 6, "top_k_table": 10, "top_k_image": 3},
+            MagicMock(), AgentState([], [], []),
+        )
+
+        options = retriever.retrieve.call_args.kwargs
+        assert options["top_k_text"] == 6
+        assert options["top_k_table"] == 10
+        assert options["top_k_image"] == 0
+
+    def test_agent_reflection_only_accepts_planned_followups(self):
+        import json
+        from backend.app.core.generation.rag_engine import RAGEngine
+
+        engine = RAGEngine(
+            analyzer=MagicMock(), retriever=MagicMock(), context_builder=MagicMock(),
+            image_processor=MagicMock(), llm=MagicMock(), model="test",
+            trace_logger=MagicMock(),
+        )
+        engine.llm.chat.completions.create.return_value.choices[0].message.content = json.dumps({
+            "missing_sub_questions": ["missing planned question", "invented question"]
+        })
+
+        missing = engine._reflect_on_evidence(
+            "Main question", ["Main question", "missing planned question"], [], MagicMock()
+        )
+
+        assert missing == ["missing planned question"]
+
     def test_document_filter_bypasses_question_cache(self):
         from backend.app.core.generation.rag_engine import RAGEngine
 

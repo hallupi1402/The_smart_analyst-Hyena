@@ -353,6 +353,7 @@ def build_payload(case: dict[str, Any], args: argparse.Namespace) -> dict[str, A
         "quarter": case.get("quarter"),
         "doc_id": args.doc_id or case.get("doc_id"),
         "search_mode": args.search_mode,
+        "execution_mode": args.execution_mode,
     }
     if args.top_k_text is not None:
         payload["top_k_text"] = args.top_k_text
@@ -381,6 +382,11 @@ def main() -> int:
     parser.add_argument("--api-base", default="http://localhost:8001/api/v1")
     parser.add_argument("--doc-id", help="Pin all queries to one indexed document.")
     parser.add_argument("--search-mode", choices=["dense", "hybrid"], default="dense")
+    parser.add_argument(
+        "--execution-mode",
+        choices=["direct", "agent", "adaptive"],
+        default="direct",
+    )
     parser.add_argument("--reports-dir", type=Path, default=Path("eval/reports"))
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--top-k-text", type=int)
@@ -439,6 +445,7 @@ def main() -> int:
         "api_base": args.api_base,
         "doc_id": args.doc_id,
         "search_mode": args.search_mode,
+        "execution_mode": args.execution_mode,
         "top_k": args.top_k,
         "top_k_text": args.top_k_text,
         "top_k_table": args.top_k_table,

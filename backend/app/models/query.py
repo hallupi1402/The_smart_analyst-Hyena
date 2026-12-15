@@ -14,6 +14,7 @@ class QueryRequest(BaseModel):
     table_sparse_weight: float = Field(default=1.0, ge=0.0)
     cross_encoder_top_n: int = 12
     use_cache: bool = True
+    execution_mode: Literal["direct", "agent", "adaptive"] = "direct"
 
     company: Optional[str] = None
     doc_id: Optional[str] = None
